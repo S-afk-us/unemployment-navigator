@@ -1,4 +1,4 @@
-import type { ActionCategory, ActionPriority, ClaimIntake, StateCode } from '../types/claim'
+import type { ActionCategory, ActionPriority, CompleteIntake, StateCode } from '../types/claim'
 
 export interface BaseYearInfo {
   quarterLabel: string
@@ -14,6 +14,10 @@ export interface RoutingInfo {
   residenceState: StateCode
   primaryWorkState: StateCode
   allWorkStates: StateCode[]
+  /** Where we'd send the user before any manual override. */
+  defaultState: StateCode
+  /** States the user could plausibly file in: only places with wages behind them. */
+  filingStateOptions: StateCode[]
   isInterstate: boolean
   recommendCombinedWageClaim: boolean
   hasFullRulesForRecommended: boolean
@@ -24,18 +28,46 @@ export interface RoutingInfo {
   liableVsAgentNote?: string
 }
 
+export interface FilingInfo {
+  /** `date_needed`: the claim is filed, but the user hasn't told us when. */
+  status: 'not_filed' | 'filed' | 'date_needed'
+  /** The filing date, or today if they haven't filed yet. Null when it's needed. */
+  date: Date | null
+}
+
+export interface SeveranceThreshold {
+  amount: number
+  /** True when we don't have the figure for this claim's year, so `amount` is the nearest one. */
+  isOutdated: boolean
+}
+
+/** An official word people will meet on forms and letters, in plain language. */
+export interface GlossaryTerm {
+  term: string
+  meaning: string
+  /** Finds the word in our text. Don't use the `g` flag: it makes repeat checks skip matches. */
+  pattern: RegExp
+}
+
 export interface EvaluationContext {
-  intake: ClaimIntake
+  intake: CompleteIntake
   today: Date
+  filing: FilingInfo
   anchorDate: Date
   routing: RoutingInfo
   baseYear: BaseYearInfo
 }
 
 export interface DueDateSpec {
-  from: 'lastDayWorked' | 'today' | 'determinationDate'
+  /**
+   * `thisClaimWeek` counts from today but never runs past Saturday, because filing
+   * after Saturday costs the user a week. `claimFiled` counts from the filing date.
+   */
+  from: 'lastDayWorked' | 'thisClaimWeek' | 'claimFiled' | 'nextCertification' | 'determinationDate'
   offsetDays: number
   label: string
+  /** A real cutoff, so say so once it has passed. Otherwise it's just a target. */
+  isDeadline?: boolean
 }
 
 export interface ActionRule {
@@ -94,11 +126,21 @@ export interface StateRulePack {
   automatedPhoneLabel?: string
   automatedPhone?: string
   virtualAssistantPhone?: string
+  spanishCertificationPhone?: string
   workforcePortalName?: string
   workforcePortalUrl?: string
   waitingWeek: boolean
   certificationCadence: 'weekly' | 'biweekly'
   appealDays?: number
+  /** Whether an appeal deadline on a weekend moves to the next business day. */
+  appealRollsToBusinessDay?: boolean
+  /** When the first certification is due. Omit if we haven't verified the state's rule. */
+  firstCertification?: 'second_sunday_after_filing'
+  /** Benefit-year week in which work searches start. Omit if not verified. */
+  workSearchStartWeek?: number
+  /** Checklist items that match timeline milestones, so ticking one off updates both. */
+  timelineActionIds?: { registration?: string; appeal?: string }
+  getSeveranceThreshold?: (claimEffectiveDate: Date) => SeveranceThreshold
   boardAppealDays?: number
   courtAppealDays?: number
   workforceRegistrationDays?: number
@@ -106,8 +148,8 @@ export interface StateRulePack {
   severanceSummary?: string
   baseYearRuleSummary?: string
   lastVerifiedDate: string
-  reviewerNote: string
-  expansionNotes: string
+  /** Official words that are used, or defined, differently in this state. */
+  terms?: GlossaryTerm[]
   actionRules: ActionRule[]
   eligibilityFlags: EligibilityFlagRule[]
   documentRules: DocumentRule[]
@@ -115,8 +157,16 @@ export interface StateRulePack {
 
 export interface ResolvedAction extends Omit<ActionRule, 'appliesWhen' | 'dueDate'> {
   computedDueDate: string | null
-  computedDueLabel: string | null
-  isUrgentDate: boolean
+  /** Days from today until it's due. Negative once it has passed, null if we have no date. */
+  dueInDays: number | null
+  /** What the date is, such as "21-day appeal deadline". */
+  dueName: string | null
+  /** A real cutoff, as opposed to a target or a date something opens. */
+  isDeadline: boolean
+  /** Comes around again, so checking it off once doesn't finish it. */
+  recurs: boolean
+  /** Has a strict deadline that we can't work out, so the person has to read it off their notice. */
+  deadlineOnNotice: boolean
 }
 
 export interface ResolvedFlag extends Omit<EligibilityFlagRule, 'appliesWhen'> {}
@@ -125,6 +175,8 @@ export interface ResolvedDocument extends Omit<DocumentRule, 'appliesWhen'> {}
 
 export interface TimelineMilestone {
   id: string
+  /** Checklist action this milestone tracks, if any. */
+  actionId?: string
   title: string
   dateLabel: string
   relativeLabel: string
@@ -139,15 +191,25 @@ export interface PhonePrepKit {
   hours: string
   automatedOption?: { label: string; number: string }
   virtualAssistant?: string
+  spanishCertificationPhone?: string
   summaryLines: Array<{ label: string; value: string }>
   scriptPoints: string[]
   questionsToAsk: string[]
   recordKeepReminder: string
 }
 
+/** The first thing the plan says, written for where the person is in the process. */
+export interface PlanIntro {
+  headline: string
+  explanation: string
+  notes: string[]
+}
+
 export interface ActionPlan {
   statePack: StateRulePack
+  intro: PlanIntro
   routing: RoutingInfo
+  filing: FilingInfo
   baseYear: BaseYearInfo
   actions: ResolvedAction[]
   eligibilityFlags: ResolvedFlag[]

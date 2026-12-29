@@ -58,23 +58,29 @@ export type ClaimStage =
   | 'got_determination'
   | 'appealing'
 
+/** A choice that can be '' starts blank, so a skipped question never looks answered. */
 export interface ClaimIntake {
   // Step 1: Personal & Location (intentionally NO SSN, NO bank/routing numbers, NO passwords)
   firstName: string
   residenceState: StateCode
   county: string
   preferredLanguage: 'en' | 'es' | 'other'
-  hasValidId: 'yes' | 'expired_or_missing' | 'unsure'
-  prefersDirectDeposit: 'direct_deposit' | 'debit_card' | 'unsure'
-  workAuthorization: 'citizen' | 'work_authorized' | 'unsure'
+  hasValidId: 'yes' | 'expired_or_missing' | 'unsure' | ''
+  prefersDirectDeposit: 'direct_deposit' | 'debit_card' | 'unsure' | ''
+  workAuthorization: 'citizen' | 'work_authorized' | 'unsure' | ''
 
   // Step 2: Work History & States (Last 18 Months)
   primaryWorkState: StateCode
   otherWorkStates: StateCode[]
-  workArrangement: 'onsite' | 'remote_same_state' | 'remote_different_state' | 'commuted_across_border'
-  employmentType: EmploymentType
+  workArrangement:
+    | 'onsite'
+    | 'remote_same_state'
+    | 'remote_different_state'
+    | 'commuted_across_border'
+    | ''
+  employmentType: EmploymentType | ''
   baseYearWages: 'under_min' | 'modest' | 'solid' | 'unsure'
-  weeksWorkedInBaseYear: 'under_18' | '18_plus' | 'unsure'
+  weeksWorkedInBaseYear: 'under_18' | '18_plus' | 'unsure' | ''
   currentlyWorkingPartTime: boolean
   unionMember: boolean
   expectingWrittenRecall: boolean
@@ -86,23 +92,72 @@ export interface ClaimIntake {
   jobTitle: string
   startDate: string
   lastDayWorked: string
-  feinStatus: 'yes' | 'on_w2' | 'no_unsure'
+  feinStatus: 'yes' | 'on_w2' | 'no_unsure' | ''
   hasEmployerContact: boolean
   multipleEmployersLast18Months: boolean
 
   // Step 4: Reason for Separation & Status
-  separationReason: SeparationReason
+  /** Empty until answered. It decides most of the plan, so we never assume it. */
+  separationReason: SeparationReason | ''
   receivingSeverance: 'none' | 'under_threshold' | 'over_threshold' | 'unsure'
   severanceFormat: 'na' | 'lump_sum' | 'continued_payroll'
   receivingPtoPayout: boolean
   receivingPension: boolean
   receivingWorkersComp: boolean
   hasSeparationNotice: boolean
-  claimStage: ClaimStage
+  /** Empty until answered, for the same reason. */
+  claimStage: ClaimStage | ''
+  /** Date the initial claim was filed. Empty until filed, or when the user hasn't told us yet. */
+  claimFiledDate: string
   determinationDate: string
   overpaymentStatus: 'none' | 'non_fault' | 'fault_or_fraud' | 'unsure'
   needsBackdate: 'no' | 'yes' | 'unsure'
   backdateTargetDate: string
+}
+
+/** An intake with the two answers a plan can't be built without. */
+export interface AnsweredIntake extends ClaimIntake {
+  separationReason: SeparationReason
+  claimStage: ClaimStage
+}
+
+export function isAnswered(intake: ClaimIntake): intake is AnsweredIntake {
+  return intake.separationReason !== '' && intake.claimStage !== ''
+}
+
+/** Questions people can skip, in form order, with the cautious answer the rules use instead. */
+const SKIPPED_ANSWERS = {
+  hasValidId: 'unsure',
+  prefersDirectDeposit: 'unsure',
+  workAuthorization: 'unsure',
+  employmentType: 'unsure',
+  weeksWorkedInBaseYear: 'unsure',
+  workArrangement: 'onsite',
+  feinStatus: 'no_unsure',
+} as const
+
+export type SkippableField = keyof typeof SKIPPED_ANSWERS
+
+/** An intake with no blanks left, which is what the rules read. */
+export type CompleteIntake = Omit<AnsweredIntake, SkippableField> & {
+  [K in SkippableField]: Exclude<ClaimIntake[K], ''>
+}
+
+export function getSkippedQuestions(intake: ClaimIntake): SkippableField[] {
+  return (Object.keys(SKIPPED_ANSWERS) as SkippableField[]).filter((field) => intake[field] === '')
+}
+
+export function fillSkipped(intake: AnsweredIntake): CompleteIntake {
+  const filled = { ...intake }
+  for (const field of getSkippedQuestions(intake)) {
+    Object.assign(filled, { [field]: SKIPPED_ANSWERS[field] })
+  }
+  return filled as CompleteIntake
+}
+
+/** True once the state has sent a decision, so filing paperwork no longer matters. */
+export function hasDecision(stage: ClaimStage): boolean {
+  return stage === 'got_determination' || stage === 'appealing'
 }
 
 export const DEFAULT_INTAKE: ClaimIntake = {
@@ -110,16 +165,16 @@ export const DEFAULT_INTAKE: ClaimIntake = {
   residenceState: 'PA',
   county: '',
   preferredLanguage: 'en',
-  hasValidId: 'yes',
-  prefersDirectDeposit: 'direct_deposit',
-  workAuthorization: 'citizen',
+  hasValidId: '',
+  prefersDirectDeposit: '',
+  workAuthorization: '',
 
   primaryWorkState: 'PA',
   otherWorkStates: [],
-  workArrangement: 'onsite',
-  employmentType: 'w2',
+  workArrangement: '',
+  employmentType: '',
   baseYearWages: 'unsure',
-  weeksWorkedInBaseYear: '18_plus',
+  weeksWorkedInBaseYear: '',
   currentlyWorkingPartTime: false,
   unionMember: false,
   expectingWrittenRecall: false,
@@ -130,18 +185,19 @@ export const DEFAULT_INTAKE: ClaimIntake = {
   jobTitle: '',
   startDate: '',
   lastDayWorked: '',
-  feinStatus: 'on_w2',
+  feinStatus: '',
   hasEmployerContact: true,
   multipleEmployersLast18Months: false,
 
-  separationReason: 'layoff',
+  separationReason: '',
   receivingSeverance: 'none',
   severanceFormat: 'na',
   receivingPtoPayout: false,
   receivingPension: false,
   receivingWorkersComp: false,
   hasSeparationNotice: false,
-  claimStage: 'not_yet',
+  claimStage: '',
+  claimFiledDate: '',
   determinationDate: '',
   overpaymentStatus: 'none',
   needsBackdate: 'no',

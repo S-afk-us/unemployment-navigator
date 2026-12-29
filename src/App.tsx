@@ -1,51 +1,151 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ActionPlanView } from './components/ActionPlanView'
+import { ConfirmDialog, type Confirmation } from './components/ConfirmDialog'
 import { Header, type AppView } from './components/Header'
 import { IntakeWizard } from './components/IntakeWizard'
 import { RulesExplorerView } from './components/RulesExplorerView'
 import { WelcomeView } from './components/WelcomeView'
 import { evaluateClaimPlan } from './rules/engine'
-import type { ClaimIntake, PersistedState, StateCode } from './types/claim'
+import { isAnswered, type ClaimIntake, type PersistedState, type StateCode } from './types/claim'
+import {
+  cameFrom,
+  FIELD_STEP,
+  isSameScreen,
+  readHistoryEntry,
+  toHistoryEntry,
+  type IntakeTarget,
+  type Screen,
+} from './utils/screens'
 import {
   clearPersistedState,
   createEmptyState,
+  hasSavedAnswers,
   loadPersistedState,
   savePersistedState,
 } from './utils/storage'
 
+const SCREEN_TITLES: Record<AppView, string> = {
+  welcome: 'ClaimPath — Unemployment Filing Guide',
+  intake: 'Your answers — ClaimPath',
+  plan: 'Your plan — ClaimPath',
+  rules: 'State rules — ClaimPath',
+}
+
+/** Scrolls to a question on the form and puts the keyboard there. */
+function focusQuestion(field: IntakeTarget) {
+  const input = document.getElementById(`field-${field}`)
+  const label =
+    document.getElementById(`field-${field}-label`) ??
+    document.querySelector<HTMLElement>(`label[for="field-${field}"]`)
+  label?.scrollIntoView({ block: 'start' })
+  ;(input ?? label)?.focus({ preventScroll: true })
+}
+
 export function App() {
   const [persisted, setPersisted] = useState<PersistedState>(() => loadPersistedState())
-  const [activeView, setActiveView] = useState<AppView>(() =>
-    loadPersistedState().hasCompletedIntake ? 'plan' : 'welcome',
+  // After a refresh, the browser still knows which screen this was.
+  const [screen, setScreen] = useState<Screen>(
+    () =>
+      readHistoryEntry(window.history.state, persisted.hasCompletedIntake) ?? {
+        view: persisted.hasCompletedIntake ? 'plan' : 'welcome',
+        step: 0,
+      },
   )
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
+  const activeView = screen.view
+
+  // Give the screen we open on its own history entry too, so Back can return to it.
+  const firstScreen = useRef(screen)
+  useEffect(() => {
+    // Every screen starts at its title, so stop the browser from scrolling after Back.
+    window.history.scrollRestoration = 'manual'
+    if (!readHistoryEntry(window.history.state, true)) {
+      window.history.replaceState(toHistoryEntry(firstScreen.current), '')
+    }
+  }, [])
+
+  // The browser's Back and Forward buttons
+  useEffect(() => {
+    const handlePopState = (event: PopStateEvent) => {
+      const next = readHistoryEntry(event.state, persisted.hasCompletedIntake)
+      if (!next) return
+      setConfirmation(null)
+      setScreen(next)
+    }
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [persisted.hasCompletedIntake])
+
+  // Move focus to the new screen's title, so keyboard and screen reader users start at the top.
+  const mainRef = useRef<HTMLElement>(null)
+  const shownScreen = useRef(screen)
+  useEffect(() => {
+    document.title = SCREEN_TITLES[screen.view]
+    if (shownScreen.current === screen) return
+    shownScreen.current = screen
+    if (screen.target) return focusQuestion(screen.target)
+    window.scrollTo({ top: 0, behavior: 'instant' })
+    mainRef.current?.querySelector<HTMLElement>('h1[tabindex]')?.focus({ preventScroll: true })
+  }, [screen])
 
   useEffect(() => {
     savePersistedState(persisted)
   }, [persisted])
 
   const plan = useMemo(
-    () => evaluateClaimPlan(persisted.intake, persisted.preferredFilingStateOverride),
+    () =>
+      isAnswered(persisted.intake)
+        ? evaluateClaimPlan(persisted.intake, persisted.preferredFilingStateOverride)
+        : null,
     [persisted.intake, persisted.preferredFilingStateOverride],
   )
 
+  const hasSavedData = hasSavedAnswers(persisted)
+
   const progressPercent = useMemo(() => {
-    const total = plan.actions.length + plan.documents.length
-    if (total === 0) return 0
-    const completedSet = new Set(persisted.completedActionIds)
-    const docSet = new Set(persisted.checkedDocumentIds)
-    const done =
-      plan.actions.filter((a) => completedSet.has(a.id)).length +
-      plan.documents.filter((d) => docSet.has(d.id)).length
-    return Math.round((done / total) * 100)
-  }, [plan, persisted.completedActionIds, persisted.checkedDocumentIds])
+    if (!plan) return 0
+    const done = plan.actions.filter((a) => persisted.completedActionIds.includes(a.id)).length
+    return Math.round((done / Math.max(plan.actions.length, 1)) * 100)
+  }, [plan, persisted.completedActionIds])
+
+  /** Changes screens, and adds the new one to the browser's history so Back works. */
+  const showScreen = (next: Screen, { replace = false } = {}) => {
+    if (replace) {
+      window.history.replaceState(toHistoryEntry(next), '')
+    } else if (!isSameScreen(next, screen)) {
+      window.history.pushState(toHistoryEntry(next, screen), '')
+    }
+    setScreen({ ...next })
+  }
+
+  const showView = (view: AppView) => showScreen({ view, step: 0 })
+
+  /** Opens the form, at one question if we know which one is needed. */
+  const openIntake = (target?: IntakeTarget) =>
+    showScreen({ view: 'intake', step: target ? FIELD_STEP[target] : 0, target })
+
+  /** Returns to an earlier screen. Uses the browser's own history if that screen is one step back. */
+  const returnTo = (previous: Screen, options?: { replace: boolean }) => {
+    if (cameFrom(window.history.state, previous)) window.history.back()
+    else showScreen(previous, options)
+  }
+
+  const handleIntakeBack = () =>
+    returnTo(
+      screen.step > 0
+        ? { view: 'intake', step: screen.step - 1 }
+        : { view: persisted.hasCompletedIntake ? 'plan' : 'welcome', step: 0 },
+    )
 
   const handleUpdateIntake = (nextIntake: ClaimIntake) => {
     setPersisted((prev) => ({
       ...prev,
       intake: nextIntake,
-      // Clear manual filing override if primary work state changed
+      // Clear manual filing override if an answer that decides the filing state changed
       preferredFilingStateOverride:
-        nextIntake.primaryWorkState !== prev.intake.primaryWorkState
+        nextIntake.primaryWorkState !== prev.intake.primaryWorkState ||
+        nextIntake.residenceState !== prev.intake.residenceState ||
+        nextIntake.workArrangement !== prev.intake.workArrangement
           ? null
           : prev.preferredFilingStateOverride,
     }))
@@ -53,21 +153,28 @@ export function App() {
 
   const handleCompleteIntake = () => {
     setPersisted((prev) => ({ ...prev, hasCompletedIntake: true }))
-    setActiveView('plan')
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    showView('plan')
   }
 
   const handleLoadSample = (sample: ClaimIntake) => {
-    setPersisted({
-      intake: sample,
-      completedActionIds: [],
-      checkedDocumentIds: [],
-      preferredFilingStateOverride: null,
-      lastSavedAt: new Date().toISOString(),
-      hasCompletedIntake: true,
+    const openSample = () => {
+      setPersisted({
+        intake: sample,
+        completedActionIds: [],
+        checkedDocumentIds: [],
+        preferredFilingStateOverride: null,
+        lastSavedAt: new Date().toISOString(),
+        hasCompletedIntake: true,
+      })
+      showView('plan')
+    }
+    if (!hasSavedData) return openSample()
+    setConfirmation({
+      title: 'Replace your answers with this example?',
+      body: 'This clears the answers and checked-off steps saved in this browser. You can’t undo it.',
+      confirmLabel: 'Open the example',
+      onConfirm: openSample,
     })
-    setActiveView('plan')
-    window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   const handleToggleAction = (id: string) => {
@@ -98,67 +205,81 @@ export function App() {
     setPersisted((prev) => ({ ...prev, preferredFilingStateOverride: state }))
   }
 
-  const handleResetAll = () => {
-    const confirmed = window.confirm(
-      'Clear all saved answers and checklist progress from this browser?',
-    )
-    if (!confirmed) return
-    clearPersistedState()
-    setPersisted(createEmptyState())
-    setActiveView('welcome')
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+  const handleClearAll = (nextView: 'welcome' | 'intake') => {
+    setConfirmation({
+      title: 'Clear your answers and start over?',
+      body: 'This clears the answers and checked-off steps saved in this browser. You can’t undo it.',
+      confirmLabel: 'Clear everything',
+      onConfirm: () => {
+        clearPersistedState()
+        setPersisted(createEmptyState())
+        if (nextView === 'intake') return openIntake()
+        // The screen being left just lost its answers, so Back shouldn't return to it.
+        returnTo({ view: 'welcome', step: 0 }, { replace: true })
+      },
+    })
   }
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F6F8FA]">
+      <a
+        href="#main"
+        onClick={(e) => {
+          // Following the link would add a history entry, and Back would seem to do nothing.
+          e.preventDefault()
+          mainRef.current?.focus()
+        }}
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-3 focus:z-40 focus:rounded-lg focus:bg-navy-700 focus:px-4 focus:py-2.5 focus:text-base focus:font-semibold focus:text-white"
+      >
+        Skip to the main content
+      </a>
       <Header
         activeView={activeView}
         hasCompletedIntake={persisted.hasCompletedIntake}
         progressPercent={progressPercent}
-        onNavigate={(view) => {
-          setActiveView(view)
-          window.scrollTo({ top: 0, behavior: 'smooth' })
-        }}
-        onResetAll={handleResetAll}
+        onNavigate={(view) =>
+          // Choosing the screen you're already on only goes back to its top.
+          view === screen.view ? showScreen({ view, step: screen.step }) : showView(view)
+        }
+        hasSavedData={hasSavedData}
+        onResetAll={() => handleClearAll('welcome')}
       />
 
-      <main className="flex-1">
+      <main id="main" ref={mainRef} tabIndex={-1} className="flex-1 focus:outline-none">
         {activeView === 'welcome' && (
           <WelcomeView
-            hasSavedProgress={persisted.hasCompletedIntake}
-            onStartFresh={() => {
-              setActiveView('intake')
-              window.scrollTo({ top: 0, behavior: 'smooth' })
-            }}
-            onResumePlan={() => setActiveView('plan')}
+            hasSavedPlan={persisted.hasCompletedIntake}
+            hasSavedData={hasSavedData}
+            onOpenIntake={() => openIntake()}
+            onStartOver={() => handleClearAll('intake')}
+            onResumePlan={() => showView('plan')}
             onLoadSample={handleLoadSample}
-            onOpenRules={() => setActiveView('rules')}
+            onOpenRules={() => showView('rules')}
           />
         )}
 
         {activeView === 'intake' && (
           <IntakeWizard
             intake={persisted.intake}
+            step={screen.step}
             onChange={handleUpdateIntake}
+            onGoToStep={(step) => showScreen({ view: 'intake', step })}
+            onGoToField={openIntake}
+            onBack={handleIntakeBack}
             onComplete={handleCompleteIntake}
-            onCancel={() => setActiveView(persisted.hasCompletedIntake ? 'plan' : 'welcome')}
           />
         )}
 
-        {activeView === 'plan' && (
+        {activeView === 'plan' && plan && (
           <ActionPlanView
             plan={plan}
             intake={persisted.intake}
             completedActionIds={persisted.completedActionIds}
             checkedDocumentIds={persisted.checkedDocumentIds}
-            filingStateOverride={persisted.preferredFilingStateOverride}
             onToggleAction={handleToggleAction}
             onToggleDocument={handleToggleDocument}
             onOverrideFilingState={handleOverrideFilingState}
-            onEditIntake={() => {
-              setActiveView('intake')
-              window.scrollTo({ top: 0, behavior: 'smooth' })
-            }}
+            onEditIntake={openIntake}
           />
         )}
 
@@ -166,14 +287,16 @@ export function App() {
       </main>
 
       <footer className="no-print mt-12 border-t border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-5 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-5 text-sm text-slate-600 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <p>
             <strong className="font-semibold text-navy-900">ClaimPath</strong> — Independent
             unemployment filing guide. Not affiliated with PA L&amp;I or any government agency.
           </p>
-          <p>All data stays strictly in your browser’s local storage.</p>
+          <p>Your answers stay in this browser.</p>
         </div>
       </footer>
+
+      {confirmation && <ConfirmDialog {...confirmation} onClose={() => setConfirmation(null)} />}
     </div>
   )
 }

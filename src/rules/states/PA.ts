@@ -1,5 +1,37 @@
-import { isDischargeReason } from '../../types/claim'
-import type { StateRulePack } from '../schema'
+import { hasDecision, isDischargeReason } from '../../types/claim'
+import type { EvaluationContext, SeveranceThreshold, StateRulePack } from '../schema'
+
+// Contact numbers. Source, checked 2026-12-28:
+// https://www.pa.gov/agencies/dli/contact-the-pennsylvania-department-of-labor---industry/contact-unemployment-compensation.html
+const HELPLINE = '1-888-313-7284'
+const PAT_LINE = '1-888-255-4728'
+const VIRTUAL_ASSISTANT = '1-833-755-0882'
+const SPANISH_CERTIFICATION_LINE = '1-877-888-8104'
+
+/**
+ * Severance above 40% of PA's average annual wage is deducted. PA resets the figure every
+ * January, so ADD A ROW EACH YEAR. `from` is the Sunday the new benefit years start.
+ * Source, checked 2026-12-28:
+ * https://www.pa.gov/agencies/dli/resources/for-claimants-workers/benefits-information/using-the-uc-system/claimant-faqs/severance-pension-pay-deductions-faqs.html
+ */
+const SEVERANCE_THRESHOLDS = [
+  { from: new Date(2026, 0, 4), amount: 28153.63 },
+  { from: new Date(2027, 0, 3), amount: 29053.44 },
+]
+
+function getSeveranceThreshold(claimEffectiveDate: Date): SeveranceThreshold {
+  const latest = SEVERANCE_THRESHOLDS[SEVERANCE_THRESHOLDS.length - 1]
+  const match = SEVERANCE_THRESHOLDS.filter((t) => t.from <= claimEffectiveDate).pop()
+  return {
+    amount: (match ?? SEVERANCE_THRESHOLDS[0]).amount,
+    isOutdated: !match || claimEffectiveDate.getFullYear() > latest.from.getFullYear(),
+  }
+}
+
+/** Paperwork for filing a claim, which stops mattering once PA has made a decision. */
+function beforeDecision({ intake }: EvaluationContext): boolean {
+  return !hasDecision(intake.claimStage)
+}
 
 export const PA_RULE_PACK: StateRulePack = {
   code: 'PA',
@@ -10,19 +42,29 @@ export const PA_RULE_PACK: StateRulePack = {
   officialPortalUrl: 'https://benefits.uc.pa.gov',
   portalName: 'PA UC Benefits Portal',
   handbookUrl: 'https://www.pa.gov/agencies/dli/programs-services/unemployment',
-  helplinePhone: '1-888-313-7284',
+  helplinePhone: HELPLINE,
   helplineHours: 'Mon–Fri, 8:00 AM – 4:00 PM ET',
   automatedPhoneLabel: 'PAT (Pennsylvania Automated Telephone) — Weekly Certifications',
-  automatedPhone: '1-888-255-4728 (24/7 automated line)',
-  virtualAssistantPhone: '1-877-978-1295',
+  automatedPhone: `${PAT_LINE} (24/7 automated line)`,
+  virtualAssistantPhone: VIRTUAL_ASSISTANT,
+  spanishCertificationPhone: SPANISH_CERTIFICATION_LINE,
   workforcePortalName: 'PA CareerLink®',
   workforcePortalUrl: 'https://www.pacareerlink.pa.gov',
   waitingWeek: true,
   certificationCadence: 'weekly',
   appealDays: 21,
+  appealRollsToBusinessDay: true,
   boardAppealDays: 21,
   courtAppealDays: 30,
   workforceRegistrationDays: 30,
+  // https://www.pa.gov/services/dli/file-a-weekly-unemployment-compensation-certification.html
+  firstCertification: 'second_sunday_after_filing',
+  workSearchStartWeek: 3,
+  timelineActionIds: {
+    registration: 'pa-register-careerlink',
+    appeal: 'pa-appeal-deadline-21',
+  },
+  getSeveranceThreshold,
   workSearchSummary:
     'Starting week 3 of your claim, complete 2 job applications + 1 work search activity per week (reduced if working part-time; waived with a written recall date). Keep records for 2 years.',
   severanceSummary:
@@ -30,10 +72,35 @@ export const PA_RULE_PACK: StateRulePack = {
   baseYearRuleSummary:
     'First 4 of the last 5 completed calendar quarters before filing. You generally need at least 18 credit weeks and qualifying base-year wages.',
   lastVerifiedDate: '2026-12',
-  reviewerNote:
-    'Core PA rules baseline drafted from official PA L&I UC guidelines. Ready for subject-matter review and refinement (e.g., county-specific CareerLink tips, exact severance threshold for current year, and local phone queue advice).',
-  expansionNotes:
-    'To add another state, duplicate PA.ts, update agency metadata, waiting week / certification cadence / appeal days, and swap state-specific form codes and portal URLs.',
+  terms: [
+    {
+      // https://uc.pa.gov/faq/Employer/Pages/Credit-Weeks.aspx
+      term: 'Credit week',
+      pattern: /credit weeks?/i,
+      meaning: 'A Sunday–Saturday week when you earned at least $116.',
+    },
+    {
+      term: 'Fact-finding',
+      pattern: /fact-finding/i,
+      meaning: 'The agency asks you and your employer what happened before it decides.',
+    },
+    {
+      term: 'Referee',
+      pattern: /\breferees?\b/i,
+      meaning: 'The official who runs your appeal hearing and decides the result.',
+    },
+    {
+      term: 'Willful misconduct',
+      pattern: /willful misconduct/i,
+      meaning:
+        'Breaking a rule on purpose, or deliberately ignoring standards your employer had a right to expect. It can stop you from getting benefits.',
+    },
+    {
+      term: 'Necessitous and compelling',
+      pattern: /necessitous and compelling/i,
+      meaning: 'A reason serious enough that a reasonable person would have quit too.',
+    },
+  ],
   actionRules: [
     // --- FILE ONLINE ---
     {
@@ -46,7 +113,7 @@ export const PA_RULE_PACK: StateRulePack = {
       whyItMatters:
         'PA starts your claim week on the Sunday of the week you apply. Waiting to apply can mean losing weeks of eligibility you cannot backdate easily.',
       timingLabel: 'Do first — this week',
-      dueDate: { from: 'today', offsetDays: 2, label: 'Target filing date' },
+      dueDate: { from: 'thisClaimWeek', offsetDays: 2, label: 'Target filing date' },
       officialLink: {
         label: 'Open PA UC Benefits Portal (benefits.uc.pa.gov)',
         url: 'https://benefits.uc.pa.gov',
@@ -69,7 +136,7 @@ export const PA_RULE_PACK: StateRulePack = {
       whyItMatters:
         'Reopening or filing an additional claim ties back to your active benefit year and avoids duplicate-account delays. Filing this week ensures the current Sunday–Saturday claim week is captured.',
       timingLabel: 'Do first — this week',
-      dueDate: { from: 'today', offsetDays: 2, label: 'Target reopen date' },
+      dueDate: { from: 'thisClaimWeek', offsetDays: 2, label: 'Target reopen date' },
       officialLink: {
         label: 'Reopen / File Additional on PA UC Portal',
         url: 'https://benefits.uc.pa.gov',
@@ -93,12 +160,18 @@ export const PA_RULE_PACK: StateRulePack = {
       whyItMatters:
         'Pennsylvania law requires active PA CareerLink® registration. Missing the 30-day deadline can disqualify your benefits for every week past day 30 until you finish registering.',
       timingLabel: 'Within 30 days of filing',
-      dueDate: { from: 'today', offsetDays: 30, label: '30-day registration deadline' },
+      dueDate: {
+        from: 'claimFiled',
+        offsetDays: 30,
+        label: 'PA CareerLink® registration deadline',
+        isDeadline: true,
+      },
       officialLink: {
         label: 'Go to PA CareerLink® (pacareerlink.pa.gov)',
         url: 'https://www.pacareerlink.pa.gov',
       },
       substeps: [
+        'Live outside PA? If you commute into Pennsylvania for work, register here. If the area where you’ll look for work is outside Pennsylvania, register with that state’s employment service instead, within the same 30 days.',
         'Create an account on pacareerlink.pa.gov using the same legal name and email linked to your UC claim.',
         'Complete the full registration profile — not just creating a login — and post or upload a current resume.',
         'Take a screenshot or print your PA CareerLink® registration confirmation for your records.',
@@ -141,7 +214,7 @@ export const PA_RULE_PACK: StateRulePack = {
       timingLabel: 'During or right after filing',
       phoneInfo: {
         label: 'PA UC Service Center Helpline',
-        number: '1-888-313-7284',
+        number: HELPLINE,
         hours: 'Mon–Fri, 8:00 AM – 4:00 PM ET',
       },
       substeps: [
@@ -163,7 +236,7 @@ export const PA_RULE_PACK: StateRulePack = {
       whyItMatters:
         'Errors in reported wages or missing employers happen frequently (especially with multiple jobs or out-of-state work). You only have 21 calendar days from the mailing date to appeal wrong wage numbers.',
       timingLabel: 'Watch mail & portal (1–2 weeks after filing)',
-      dueDate: { from: 'today', offsetDays: 14, label: 'Expected check-in date' },
+      dueDate: { from: 'claimFiled', offsetDays: 14, label: 'Expect it by about' },
       formCode: 'UC-44F',
       substeps: [
         'Compare every quarter’s wages against your W-2s and final pay stubs.',
@@ -267,8 +340,8 @@ export const PA_RULE_PACK: StateRulePack = {
       timingLabel: 'Only if needed (call early in the week/morning)',
       phoneInfo: {
         label: 'PA UC Service Center Helpline',
-        number: '1-888-313-7284',
-        hours: 'Mon–Fri, 8:00 AM – 4:00 PM ET (Virtual Asst: 1-877-978-1295)',
+        number: HELPLINE,
+        hours: `Mon–Fri, 8:00 AM – 4:00 PM ET (Virtual Asst: ${VIRTUAL_ASSISTANT})`,
       },
       phoneScript: [
         'Start by stating your full name, last 4 digits of SSN (only when verified on the official line), and claim confirmation number.',
@@ -317,14 +390,14 @@ export const PA_RULE_PACK: StateRulePack = {
       whyItMatters:
         'Even if your claim is still pending review or in an unpaid waiting week, keep filing every week! If you stop certifying while waiting and get approved later, you won’t be paid for weeks you skipped.',
       timingLabel: 'Every Sunday–Monday going forward',
-      dueDate: { from: 'today', offsetDays: 7, label: 'First weekly check-in' },
+      dueDate: { from: 'nextCertification', offsetDays: 0, label: 'Next weekly certification' },
       officialLink: {
         label: 'File Weekly Certification Online',
         url: 'https://benefits.uc.pa.gov',
       },
       phoneInfo: {
         label: 'PAT (Pennsylvania Automated Telephone)',
-        number: '1-888-255-4728',
+        number: PAT_LINE,
         hours: '24/7 automated phone filing (if you prefer not to file online)',
       },
       substeps: [
@@ -381,7 +454,12 @@ export const PA_RULE_PACK: StateRulePack = {
       whyItMatters:
         'Appeal deadlines in PA are strictly enforced. Missing day 21 usually makes the determination final. (If day 21 falls on a weekend or PA state holiday, it moves to the next business day.)',
       timingLabel: 'Strict 21-day deadline',
-      dueDate: { from: 'determinationDate', offsetDays: 21, label: '21-day appeal deadline' },
+      dueDate: {
+        from: 'determinationDate',
+        offsetDays: 21,
+        label: '21-day appeal deadline',
+        isDeadline: true,
+      },
       officialLink: {
         label: 'File Appeal on PA UC Benefits Portal',
         url: 'https://benefits.uc.pa.gov',
@@ -392,8 +470,7 @@ export const PA_RULE_PACK: StateRulePack = {
         'IMPORTANT: Keep filing your weekly certifications every week while waiting for your Referee hearing!',
         'If you disagree with the Referee decision later, you also have 21 calendar days to appeal to the UC Board of Review (and 30 days after that to Commonwealth Court).',
       ],
-      appliesWhen: ({ intake }) =>
-        intake.claimStage === 'got_determination' || intake.claimStage === 'appealing',
+      appliesWhen: ({ intake }) => hasDecision(intake.claimStage),
     },
     {
       id: 'pa-keep-certifying-during-appeal',
@@ -424,7 +501,7 @@ export const PA_RULE_PACK: StateRulePack = {
       timingLabel: 'As soon as possible (don’t wait)',
       phoneInfo: {
         label: 'PA UC Service Center Helpline',
-        number: '1-888-313-7284',
+        number: HELPLINE,
         hours: 'Mon–Fri, 8:00 AM – 4:00 PM ET',
       },
       substeps: [
@@ -602,6 +679,15 @@ export const PA_RULE_PACK: StateRulePack = {
       appliesWhen: ({ intake }) => intake.employmentType === 'self_employed_1099',
     },
     {
+      id: 'pa-flag-employment-unsure',
+      severity: 'info',
+      title: 'Check whether you were a W-2 employee or a 1099 contractor',
+      detail:
+        'Regular PA UC is based on W-2 wages. If your employer took taxes out of your pay or sent you a W-2, you were probably a W-2 employee. Work paid only on a 1099 usually isn’t covered.',
+      tip: 'If you were paid on a 1099 but worked like an employee, you may have been misclassified. Ask PA UC or legal aid.',
+      appliesWhen: ({ intake }) => intake.employmentType === 'unsure',
+    },
+    {
       id: 'pa-flag-under-18-weeks',
       severity: 'caution',
       title: 'Possible base-year credit week shortfall',
@@ -619,6 +705,25 @@ export const PA_RULE_PACK: StateRulePack = {
         'Under PA UC law, only severance above 40% of the statewide average annual wage is deducted week-by-week from your benefits. Below that threshold, severance generally does not reduce PA UC.',
       tip: 'Even if you expect a large severance delay, file your claim right away so your 52-week benefit year begins and keep your paperwork ready.',
       appliesWhen: ({ intake }) => intake.receivingSeverance !== 'none',
+    },
+    {
+      // https://www.pa.gov/agencies/dli/programs-services/unemployment/for-employers/uc-benefits (checked 2026-12-29)
+      id: 'pa-flag-pto',
+      severity: 'info',
+      title: 'How a vacation / PTO payout affects your benefits',
+      detail:
+        'PA only deducts vacation pay if you have a definite date to return to work and the pay is more than your partial benefit credit. On a permanent or indefinite layoff, it isn’t deducted.',
+      tip: 'Still report it when PA asks, and keep paperwork that shows it separately from any severance, because severance has its own rules.',
+      appliesWhen: ({ intake }) => intake.receivingPtoPayout,
+    },
+    {
+      // https://www.pa.gov/services/dli/apply-for-unemployment-compensation-benefits.html (checked 2026-12-29)
+      id: 'pa-flag-language',
+      severity: 'info',
+      title: 'PA offers free language help',
+      detail: `PA’s Office of Unemployment Compensation provides language services free of charge. Spanish speakers can also file weekly certifications by phone at ${SPANISH_CERTIFICATION_LINE}.`,
+      tip: 'When you call, say your language first and ask for an interpreter. Don’t guess at a question you don’t fully understand.',
+      appliesWhen: ({ intake }) => intake.preferredLanguage !== 'en',
     },
     {
       id: 'pa-flag-school',
@@ -677,12 +782,36 @@ export const PA_RULE_PACK: StateRulePack = {
   ],
   documentRules: [
     {
+      id: 'doc-determination-notice',
+      label: 'Notice of Determination & mailing envelope',
+      whyNeeded: 'Shows the exact Determination Date that starts your 21-day appeal clock.',
+      whereToFind: 'PA UC portal "Correspondence" tab or mail.',
+      requirement: 'essential',
+      appliesWhen: ({ intake }) => hasDecision(intake.claimStage),
+    },
+    {
+      id: 'doc-hearing-notice',
+      label: 'Notice of Hearing (once it arrives)',
+      whyNeeded: 'Shows when your hearing is, how to join it, and when your documents are due.',
+      whereToFind: 'Mailed after you appeal. Also check your PA UC portal messages.',
+      requirement: 'if_applicable',
+      appliesWhen: ({ intake }) => intake.claimStage === 'appealing',
+    },
+    {
+      id: 'doc-wage-proof',
+      label: 'Pay stubs & W-2s that show your correct wages',
+      whyNeeded: 'Needed if the decision is about how much you earned or how many weeks you worked.',
+      whereToFind: 'Employer payroll app (ADP, Workday, Paychex) or tax folder.',
+      requirement: 'if_applicable',
+      appliesWhen: ({ intake }) => hasDecision(intake.claimStage),
+    },
+    {
       id: 'doc-gov-id',
       label: 'Government-issued photo ID',
       whyNeeded: 'Identity verification on the PA UC portal (ID.me / Keystone ID).',
       whereToFind: 'PA driver’s license, state ID card, or passport.',
       requirement: 'essential',
-      appliesWhen: () => true,
+      appliesWhen: beforeDecision,
     },
     {
       id: 'doc-ssn-card',
@@ -690,7 +819,7 @@ export const PA_RULE_PACK: StateRulePack = {
       whyNeeded: 'Matches your claim to reported quarterly employer wages.',
       whereToFind: 'Social Security card or W-2 (do NOT enter it in this app).',
       requirement: 'essential',
-      appliesWhen: () => true,
+      appliesWhen: beforeDecision,
     },
     {
       id: 'doc-work-auth',
@@ -698,7 +827,15 @@ export const PA_RULE_PACK: StateRulePack = {
       whyNeeded: 'PA verifies legal work authorization during your base year and benefit year.',
       whereToFind: 'EAD card, green card, or visa documentation.',
       requirement: 'essential',
-      appliesWhen: ({ intake }) => intake.workAuthorization !== 'citizen',
+      appliesWhen: (ctx) => beforeDecision(ctx) && ctx.intake.workAuthorization === 'work_authorized',
+    },
+    {
+      id: 'doc-work-auth-if-needed',
+      label: 'Work authorization papers, if you aren’t a U.S. citizen',
+      whyNeeded: 'PA verifies legal work authorization during your base year and benefit year.',
+      whereToFind: 'EAD card, green card, or visa documentation.',
+      requirement: 'if_applicable',
+      appliesWhen: (ctx) => beforeDecision(ctx) && ctx.intake.workAuthorization === 'unsure',
     },
     {
       id: 'doc-employer-list',
@@ -706,7 +843,7 @@ export const PA_RULE_PACK: StateRulePack = {
       whyNeeded: 'Required to look up employer accounts and calculate your base year.',
       whereToFind: 'W-2s, pay stubs, offer letters, HR portal.',
       requirement: 'essential',
-      appliesWhen: () => true,
+      appliesWhen: beforeDecision,
     },
     {
       id: 'doc-fein',
@@ -714,7 +851,7 @@ export const PA_RULE_PACK: StateRulePack = {
       whyNeeded: 'Ensures wages map to the exact employer payroll account (avoids wrong-company delays).',
       whereToFind: 'Box b of your W-2 form (format XX-XXXXXXX).',
       requirement: 'essential',
-      appliesWhen: () => true,
+      appliesWhen: beforeDecision,
     },
     {
       id: 'doc-paystubs-w2',
@@ -722,7 +859,7 @@ export const PA_RULE_PACK: StateRulePack = {
       whyNeeded: 'Double-check your UC-44F Financial Determination for missing wages or credit weeks.',
       whereToFind: 'Employer payroll app (ADP, Workday, Paychex) or tax folder.',
       requirement: 'essential',
-      appliesWhen: () => true,
+      appliesWhen: beforeDecision,
     },
     {
       id: 'doc-bank-info',
@@ -730,7 +867,8 @@ export const PA_RULE_PACK: StateRulePack = {
       whyNeeded: 'Fastest way to receive weekly payments via direct deposit (UC-310).',
       whereToFind: 'Checkbook or online banking app (do NOT enter here).',
       requirement: 'helpful',
-      appliesWhen: ({ intake }) => intake.prefersDirectDeposit !== 'debit_card',
+      appliesWhen: (ctx) =>
+        beforeDecision(ctx) && ctx.intake.prefersDirectDeposit !== 'debit_card',
     },
     {
       id: 'doc-separation-letter',
@@ -757,7 +895,7 @@ export const PA_RULE_PACK: StateRulePack = {
       whyNeeded: 'The portal asks if you obtain work through a union hiring hall.',
       whereToFind: 'Union membership card or steward.',
       requirement: 'if_applicable',
-      appliesWhen: ({ intake }) => intake.unionMember,
+      appliesWhen: (ctx) => beforeDecision(ctx) && ctx.intake.unionMember,
     },
     {
       id: 'doc-fed-mil',
@@ -781,15 +919,6 @@ export const PA_RULE_PACK: StateRulePack = {
           'quit_personal',
           'quit_new_job',
         ].includes(intake.separationReason),
-    },
-    {
-      id: 'doc-determination-notice',
-      label: 'Notice of Determination & mailing envelope',
-      whyNeeded: 'Shows the exact Determination Date that starts your 21-day appeal clock.',
-      whereToFind: 'PA UC portal "Correspondence" tab or mail.',
-      requirement: 'essential',
-      appliesWhen: ({ intake }) =>
-        intake.claimStage === 'got_determination' || intake.claimStage === 'appealing',
     },
   ],
 }

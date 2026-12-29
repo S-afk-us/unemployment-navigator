@@ -4,15 +4,20 @@ ClaimPath helps people navigate unemployment filing step by step. Users enter no
 
 ## Key Features
 - **Privacy-first local-only MVP**: Everything stays in the browser's `localStorage`. No backend, no accounts, and explicit reminders never to enter SSNs, bank numbers, or passwords.
-- **Pluggable Multi-State Rules Engine**: Pennsylvania (`PA`) ships with a full, inspectable rulepack (`src/rules/states/PA.ts`), while neighboring states (`NJ`, `NY`, `OH`, `DE`, `MD`, `WV`, `VA`) are wired for interstate routing and Combined Wage Claim (CWC) detection.
+- **Pluggable Multi-State Rules Engine**: Pennsylvania (`PA`) ships with a full rulepack (`src/rules/states/PA.ts`), while neighboring states (`NJ`, `NY`, `OH`, `DE`, `MD`, `WV`, `VA`) are wired for interstate routing and Combined Wage Claim (CWC) detection.
 - **Dynamic Base-Year & Deadline Calculator**: Computes the standard base-year quarter window (first 4 of the last 5 completed quarters), PA CareerLink® 30-day registration deadline, waiting week, weekly certifications, and weekend-adjusted PA 21-day appeal deadlines.
 - **Printable Action Packet & Phone Prep Kit**: Print or save a clean PDF including the checklist, document list, tailored phone call script, questions to ask, and a writable call log table.
-- **Built-in State Rules Explorer**: Inspect every PA rule, portal link, phone number, and expansion blueprint — ideal for reviewing with a PA UC subject-matter expert.
+- **State Rules page**: Lets anyone look up each state's deadlines, links, phone numbers, and possible steps. It is public, so keep developer notes in this README instead.
 
 ## Running Locally
 ```powershell
 npm install
 npm run dev
+```
+
+To run the tests:
+```powershell
+npm test
 ```
 
 To build for production:
@@ -23,9 +28,24 @@ npm run preview
 
 ## Adding Another State (Multi-State Expansion)
 1. Duplicate `src/rules/states/PA.ts` (for example, `src/rules/states/NJ.ts`).
-2. Update the state agency metadata, official `.gov` portal URLs, helpline hours, waiting week, certification cadence, appeal deadlines, and state-specific rules/forms.
+2. Update the state agency metadata, official `.gov` portal URLs, helpline hours, waiting week, certification cadence, appeal deadlines, and state-specific rules/forms. Leave out optional fields you can't confirm from an official source (`appealDays`, `firstCertification`, `workSearchStartWeek`): the app then points people to their official notice instead of showing a guessed date.
 3. Register the new rulepack inside `src/rules/states/registry.ts` (replacing its `makeRoutingOnlyPack(...)` stub).
-4. The intake wizard, interstate router, timeline builder, checklist, phone kit, and State Rules Explorer all update automatically.
+4. The intake wizard, interstate router, timeline builder, checklist, phone kit, and State Rules page all update automatically.
+
+## Needs Expert Review
+The PA rules were drafted from official PA L&I guidelines and still need a review by someone who knows PA unemployment. Useful additions would be county-specific CareerLink tips and local phone queue advice.
+
+## Skipped Questions and Dates
+- Questions people can skip start blank. The rules treat a blank as "not sure" (`SKIPPED_ANSWERS` in `src/types/claim.ts`), and the plan says how many were skipped. Don't pre-fill them.
+- Dates that can't be right, such as a decision notice dated in the future, are caught in `src/rules/dateChecks.ts` and are never used to count a deadline.
+
+## Official Words
+Plain-language meanings for words such as "base year" live in `src/rules/glossary.ts`, and words specific to one state go in that state's `terms`. The plan explains a word wherever it comes up in a step or heads-up, and the State Rules page lists them all.
+
+## Yearly Upkeep
+Pennsylvania resets its severance threshold every January. Add the new row to `SEVERANCE_THRESHOLDS` in `src/rules/states/PA.ts`. Until then, the app tells users its figure is from a different year.
+
+Also check that a credit week is still $116 (`terms` in the same file).
 
 ## Disclaimer
 ClaimPath is an independent informational tool and is **not** affiliated with the Pennsylvania Department of Labor & Industry or any government agency. Final eligibility decisions and deadlines are determined solely by official state agencies.

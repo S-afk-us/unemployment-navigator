@@ -1,4 +1,4 @@
-import type { StateCode } from '../../types/claim'
+import { hasDecision, type StateCode } from '../../types/claim'
 import type { ActionRule, DocumentRule, EligibilityFlagRule, StateRulePack } from '../schema'
 import { PA_RULE_PACK } from './PA'
 
@@ -15,19 +15,23 @@ function makeRoutingOnlyPack(config: {
   workforcePortalUrl?: string
   certificationCadence?: 'weekly' | 'biweekly'
   waitingWeek?: boolean
-  notes: string
+  /** Calendar days to appeal a determination. Only set this from an official source. */
+  appealDays?: number
+  appealRollsToBusinessDay?: boolean
 }): StateRulePack {
+  const place = config.code === 'OTHER' ? 'your state' : config.name
+  const appealActionId = `${config.code.toLowerCase()}-file-appeal`
   const genericActions: ActionRule[] = [
     {
       id: `${config.code.toLowerCase()}-file-online`,
       category: 'file_online',
       priority: 'critical',
-      title: `File your initial unemployment claim with ${config.name}`,
-      summary: `Apply directly on the official ${config.agencyShortName} portal. Because full ${config.name}-specific rules are still being added to ClaimPath, double-check local deadlines on the official site.`,
+      title: `File your initial unemployment claim with ${place}`,
+      summary: `Apply directly on the official ${config.agencyShortName} portal. We only cover the basics for ${place}, so double-check deadlines on the official site.`,
       whyItMatters:
         'Unemployment eligibility, base-year calculations, and filing windows are set by the state where you file.',
       timingLabel: 'Do first — this week',
-      dueDate: { from: 'today', offsetDays: 2, label: 'Target filing date' },
+      dueDate: { from: 'thisClaimWeek', offsetDays: 2, label: 'Target filing date' },
       officialLink: {
         label: `Open ${config.portalName}`,
         url: config.officialPortalUrl,
@@ -37,14 +41,60 @@ function makeRoutingOnlyPack(config: {
         'If you also worked in PA or another state, list every employer so wages can be transferred if you request a Combined Wage Claim.',
         'Save your confirmation number and watch your portal messages/mail closely for determination notices and appeal deadlines.',
       ],
-      appliesWhen: () => true,
+      appliesWhen: ({ intake }) => intake.claimStage === 'not_yet',
+    },
+    {
+      id: `${config.code.toLowerCase()}-reopen-claim`,
+      category: 'file_online',
+      priority: 'critical',
+      title: `Reopen your existing claim with ${place}`,
+      summary: `Sign in to your existing ${config.agencyShortName} account to reopen your claim or report a new job separation. Don’t start over with a second account.`,
+      whyItMatters:
+        'Weeks usually count only from when you reopen, so waiting can cost you benefits. If your benefit year has ended, you will need a new initial claim instead.',
+      timingLabel: 'Do first — this week',
+      dueDate: { from: 'thisClaimWeek', offsetDays: 2, label: 'Target reopen date' },
+      officialLink: {
+        label: `Open ${config.portalName}`,
+        url: config.officialPortalUrl,
+      },
+      appliesWhen: ({ intake }) => intake.claimStage === 'reopen_or_additional',
+    },
+    {
+      id: appealActionId,
+      category: 'follow_up_appeal',
+      priority: 'critical',
+      title: `Disagree with the decision? Appeal to ${place} before your deadline`,
+      summary: config.appealDays
+        ? `${config.name} generally allows ${config.appealDays} calendar days to appeal a determination. If your notice prints a different deadline, follow the notice.`
+        : `We don’t have a verified appeal window for ${place}. Use the deadline printed on your determination notice.`,
+      whyItMatters:
+        'Appeal deadlines are strict, and some states allow as few as 8 days. A late appeal can make the decision final.',
+      timingLabel: 'Check the deadline on your notice today',
+      dueDate: config.appealDays
+        ? {
+            from: 'determinationDate',
+            offsetDays: config.appealDays,
+            label: `${config.appealDays}-day appeal deadline`,
+            isDeadline: true,
+          }
+        : undefined,
+      officialLink: {
+        label: `Open ${config.portalName}`,
+        url: config.officialPortalUrl,
+      },
+      substeps: [
+        'Find the mailing or determination date and the appeal instructions on your notice.',
+        'Send your appeal the way the notice describes, and keep proof of the date you sent it.',
+        'Keep certifying for benefits while you wait for a hearing or decision.',
+      ],
+      appliesWhen: ({ intake }) => hasDecision(intake.claimStage),
     },
     {
       id: `${config.code.toLowerCase()}-weekly-cert`,
       category: 'certification',
       priority: 'critical',
       title: `Submit ${config.certificationCadence ?? 'weekly'} benefit certifications on time`,
-      summary: `Keep certifying every ${config.certificationCadence === 'biweekly' ? 'two weeks' : 'week'} on the official ${config.name} portal even while your claim is pending.`,
+      summary: `Keep certifying every ${config.certificationCadence === 'biweekly' ? 'two weeks' : 'week'} on the official site for ${place} even while your claim is pending.`,
       whyItMatters:
         'Skipping certification weeks while waiting for approval is one of the most common reasons people miss out on retroactive payments.',
       timingLabel:
@@ -56,12 +106,12 @@ function makeRoutingOnlyPack(config: {
       appliesWhen: () => true,
     },
     {
-      id: `${config.code.toLowerCase()}-check-appeal-and-worksearch`,
+      id: `${config.code.toLowerCase()}-check-rules`,
       category: 'follow_up_appeal',
       priority: 'high',
-      title: `Confirm ${config.name} work-search, registration & appeal deadlines`,
+      title: `Confirm the work-search & registration rules for ${place}`,
       summary:
-        'Every state has its own work-search quotas, workforce registration window, and appeal deadline (often 10–30 calendar days from mailing date).',
+        'Every state has its own work-search quotas and workforce registration window, and its own deadline to appeal each decision.',
       whyItMatters:
         'State deadlines are strictly enforced — write down the exact dates printed on your confirmation and monetary determination.',
       timingLabel: 'Immediately after filing',
@@ -73,8 +123,8 @@ function makeRoutingOnlyPack(config: {
     {
       id: `${config.code.toLowerCase()}-routing-only-notice`,
       severity: 'info',
-      title: `${config.name} is currently in Multi-State Routing Mode`,
-      detail: `${config.notes} Full state-specific forms, severance formulas, and phone scripts are currently live for Pennsylvania (PA) — this architecture is ready for ${config.name}’s complete rulepack next.`,
+      title: `We only cover the basics for ${place}`,
+      detail: `Our full step-by-step guide is for Pennsylvania. For ${place}, use the official site to check which forms you need and how severance, work searches, and registration work.`,
       tip: `Verify exact work-search rules and appeal deadlines directly on ${config.portalName}.`,
       appliesWhen: () => true,
     },
@@ -87,7 +137,7 @@ function makeRoutingOnlyPack(config: {
       whyNeeded: 'Identity verification and wage lookup.',
       whereToFind: 'Driver’s license / state ID and Social Security card.',
       requirement: 'essential',
-      appliesWhen: () => true,
+      appliesWhen: ({ intake }) => !hasDecision(intake.claimStage),
     },
     {
       id: `${config.code.toLowerCase()}-doc-employers`,
@@ -95,7 +145,23 @@ function makeRoutingOnlyPack(config: {
       whyNeeded: 'Needed to locate payroll accounts across states.',
       whereToFind: 'W-2 forms, pay stubs, offer letters.',
       requirement: 'essential',
-      appliesWhen: () => true,
+      appliesWhen: ({ intake }) => !hasDecision(intake.claimStage),
+    },
+    {
+      id: `${config.code.toLowerCase()}-doc-notice`,
+      label: 'Your decision notice & its envelope',
+      whyNeeded: 'Shows the date your appeal deadline is counted from, and how to appeal.',
+      whereToFind: 'Your mail or your online claim account.',
+      requirement: 'essential',
+      appliesWhen: ({ intake }) => hasDecision(intake.claimStage),
+    },
+    {
+      id: `${config.code.toLowerCase()}-doc-evidence`,
+      label: 'Proof of your side: emails, warnings, pay stubs, or doctor’s notes',
+      whyNeeded: 'Supports your appeal if you disagree with the decision.',
+      whereToFind: 'Personal email, phone screenshots, and your own records.',
+      requirement: 'if_applicable',
+      appliesWhen: ({ intake }) => hasDecision(intake.claimStage),
     },
   ]
 
@@ -113,11 +179,12 @@ function makeRoutingOnlyPack(config: {
     workforcePortalUrl: config.workforcePortalUrl,
     waitingWeek: config.waitingWeek ?? true,
     certificationCadence: config.certificationCadence ?? 'weekly',
+    appealDays: config.appealDays,
+    appealRollsToBusinessDay: config.appealRollsToBusinessDay,
+    timelineActionIds: { appeal: appealActionId },
     baseYearRuleSummary:
       'Most states use the first 4 of the last 5 completed calendar quarters (some also offer an Alternate Base Year).',
     lastVerifiedDate: '2026-12',
-    reviewerNote: config.notes,
-    expansionNotes: `Replace makeRoutingOnlyPack('${config.code}', ...) with a dedicated src/rules/states/${config.code}.ts file mirroring PA.ts to unlock full ${config.name} guidance.`,
     actionRules: genericActions,
     eligibilityFlags: genericFlags,
     documentRules: genericDocs,
@@ -147,7 +214,9 @@ export const STATE_REGISTRY: Record<StateCode, StateRulePack> = {
     portalName: 'NJ MyUnemployment Portal',
     certificationCadence: 'weekly',
     waitingWeek: false,
-    notes: 'Border state frequently paired with PA commuters (common Combined Wage Claim corridor).',
+    // https://nj.gov/labor/myunemployment/appeals/claimant/ (checked 2026-12-28)
+    appealDays: 21,
+    appealRollsToBusinessDay: true,
   }),
   NY: makeRoutingOnlyPack({
     code: 'NY',
@@ -158,7 +227,7 @@ export const STATE_REGISTRY: Record<StateCode, StateRulePack> = {
     portalName: 'NYSDOL Unemployment Services',
     certificationCadence: 'weekly',
     waitingWeek: true,
-    notes: 'Common interstate/remote-work pair with northeastern Pennsylvania.',
+    // appealDays left out: not yet confirmed from an official New York page.
   }),
   OH: makeRoutingOnlyPack({
     code: 'OH',
@@ -169,7 +238,8 @@ export const STATE_REGISTRY: Record<StateCode, StateRulePack> = {
     portalName: 'Ohio Unemployment Portal',
     certificationCadence: 'weekly',
     waitingWeek: true,
-    notes: 'Common border-work pair with western Pennsylvania.',
+    // Ohio Rev. Code 4141.281(A) (checked 2026-12-28)
+    appealDays: 21,
   }),
   DE: makeRoutingOnlyPack({
     code: 'DE',
@@ -180,7 +250,8 @@ export const STATE_REGISTRY: Record<StateCode, StateRulePack> = {
     portalName: 'Delaware Unemployment Insurance',
     certificationCadence: 'weekly',
     waitingWeek: true,
-    notes: 'Common border-work pair with southeastern Pennsylvania.',
+    // 19 Del. Code 3318(b) (checked 2026-12-28)
+    appealDays: 15,
   }),
   MD: makeRoutingOnlyPack({
     code: 'MD',
@@ -191,7 +262,8 @@ export const STATE_REGISTRY: Record<StateCode, StateRulePack> = {
     portalName: 'Maryland BEACON Portal',
     certificationCadence: 'weekly',
     waitingWeek: false,
-    notes: 'Common commuter/remote pair with south-central Pennsylvania.',
+    // https://labor.maryland.gov/uiappeals/ (checked 2026-12-28)
+    appealDays: 15,
   }),
   WV: makeRoutingOnlyPack({
     code: 'WV',
@@ -202,7 +274,8 @@ export const STATE_REGISTRY: Record<StateCode, StateRulePack> = {
     portalName: 'WorkForce WV Portal',
     certificationCadence: 'weekly',
     waitingWeek: true,
-    notes: 'Common commuter pair with southwestern Pennsylvania.',
+    // W. Va. Code 21A-7-8 (checked 2026-12-28)
+    appealDays: 8,
   }),
   VA: makeRoutingOnlyPack({
     code: 'VA',
@@ -213,7 +286,8 @@ export const STATE_REGISTRY: Record<StateCode, StateRulePack> = {
     portalName: 'Virginia Employment Commission',
     certificationCadence: 'weekly',
     waitingWeek: true,
-    notes: 'Frequently included in Mid-Atlantic multi-state remote/CWC claims.',
+    // Va. Code 60.2-619 (checked 2026-12-28)
+    appealDays: 30,
   }),
   OTHER: makeRoutingOnlyPack({
     code: 'OTHER',
@@ -224,7 +298,6 @@ export const STATE_REGISTRY: Record<StateCode, StateRulePack> = {
     portalName: 'U.S. DOL CareerOneStop Official State Finder',
     certificationCadence: 'weekly',
     waitingWeek: true,
-    notes: 'Use the official U.S. Department of Labor CareerOneStop finder to jump directly to the authentic .gov portal for any U.S. state.',
   }),
 }
 

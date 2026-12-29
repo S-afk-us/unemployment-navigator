@@ -4,7 +4,15 @@ export function parseLocalDate(isoDate: string): Date | null {
   if (!isoDate) return null
   const parts = isoDate.split('-').map(Number)
   if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return null
+  // Date inputs emit half-typed years such as 0002-12-01 while the user is still typing.
+  if (parts[0] < 1900) return null
   return new Date(parts[0], parts[1] - 1, parts[2])
+}
+
+/** The format date inputs use, such as 2026-12-01. */
+export function toIsoDate(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
 export function addDays(date: Date, days: number): Date {
@@ -36,6 +44,11 @@ export function getNextSunday(date: Date): Date {
   const delta = day === 0 ? 7 : 7 - day
   d.setDate(d.getDate() + delta)
   return d
+}
+
+/** The Sunday that starts the Sunday-Saturday claim week containing `date`. */
+export function getClaimWeekStart(date: Date): Date {
+  return addDays(date, -date.getDay())
 }
 
 export function adjustForWeekend(date: Date): { date: Date; adjusted: boolean } {
@@ -77,9 +90,13 @@ function shiftQuarter(year: number, q: number, delta: number): { year: number; q
 
 /**
  * Standard US / PA Base Year:
- * First 4 of the last 5 completed calendar quarters before the filing quarter.
+ * First 4 of the last 5 completed calendar quarters before the claim takes effect.
+ *
+ * A claim takes effect on the Sunday of the week it is filed, so a claim filed on
+ * Thursday Jan 1 belongs to the week (and quarter) that began on Sunday Dec 27.
  */
-export function computeStandardBaseYear(filingDate: Date): BaseYearInfo {
+export function computeStandardBaseYear(dateFiled: Date): BaseYearInfo {
+  const filingDate = getClaimWeekStart(dateFiled)
   const filingYear = filingDate.getFullYear()
   const filingQ = Math.floor(filingDate.getMonth() / 3) + 1
 
