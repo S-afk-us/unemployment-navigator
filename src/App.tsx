@@ -5,7 +5,7 @@ import { Header, type AppView } from './components/Header'
 import { IntakeWizard } from './components/IntakeWizard'
 import { RulesExplorerView } from './components/RulesExplorerView'
 import { WelcomeView } from './components/WelcomeView'
-import { evaluateClaimPlan } from './rules/engine'
+import { evaluateClaimPlan, normalizeIntakeForFilingState } from './rules/engine'
 import { isAnswered, type ClaimIntake, type PersistedState, type StateCode } from './types/claim'
 import {
   cameFrom,
@@ -52,6 +52,7 @@ export function App() {
       },
   )
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
+  const [resetCounter, setResetCounter] = useState(0)
   const activeView = screen.view
 
   // Give the screen we open on its own history entry too, so Back can return to it.
@@ -89,7 +90,11 @@ export function App() {
   }, [screen])
 
   useEffect(() => {
-    savePersistedState(persisted)
+    if (hasSavedAnswers(persisted)) {
+      savePersistedState(persisted)
+    } else {
+      clearPersistedState()
+    }
   }, [persisted])
 
   const plan = useMemo(
@@ -138,14 +143,16 @@ export function App() {
     )
 
   const handleUpdateIntake = (nextIntake: ClaimIntake) => {
+    const normalizedIntake = normalizeIntakeForFilingState(nextIntake)
+
     setPersisted((prev) => ({
       ...prev,
-      intake: nextIntake,
+      intake: normalizedIntake,
       // Clear manual filing override if an answer that decides the filing state changed
       preferredFilingStateOverride:
-        nextIntake.primaryWorkState !== prev.intake.primaryWorkState ||
-        nextIntake.residenceState !== prev.intake.residenceState ||
-        nextIntake.workArrangement !== prev.intake.workArrangement
+        normalizedIntake.primaryWorkState !== prev.intake.primaryWorkState ||
+        normalizedIntake.residenceState !== prev.intake.residenceState ||
+        normalizedIntake.workArrangement !== prev.intake.workArrangement
           ? null
           : prev.preferredFilingStateOverride,
     }))
@@ -158,6 +165,7 @@ export function App() {
 
   const handleLoadSample = (sample: ClaimIntake) => {
     const openSample = () => {
+      setResetCounter((c) => c + 1)
       setPersisted({
         intake: sample,
         completedActionIds: [],
@@ -212,6 +220,7 @@ export function App() {
       confirmLabel: 'Clear everything',
       onConfirm: () => {
         clearPersistedState()
+        setResetCounter((c) => c + 1)
         setPersisted(createEmptyState())
         if (nextView === 'intake') return openIntake()
         // The screen being left just lost its answers, so Back shouldn't return to it.
@@ -260,6 +269,7 @@ export function App() {
 
         {activeView === 'intake' && (
           <IntakeWizard
+            key={resetCounter}
             intake={persisted.intake}
             step={screen.step}
             onChange={handleUpdateIntake}
@@ -280,6 +290,7 @@ export function App() {
             onToggleDocument={handleToggleDocument}
             onOverrideFilingState={handleOverrideFilingState}
             onEditIntake={openIntake}
+            onResetAll={() => handleClearAll('welcome')}
           />
         )}
 
@@ -292,7 +303,18 @@ export function App() {
             <strong className="font-semibold text-navy-900">ClaimPath</strong> — Independent
             unemployment filing guide. Not affiliated with PA L&amp;I or any government agency.
           </p>
-          <p>Your answers stay in this browser.</p>
+          <div className="flex items-center justify-between gap-4">
+            <p>Your answers stay in this browser.</p>
+            {hasSavedData && (
+              <button
+                type="button"
+                onClick={() => handleClearAll('welcome')}
+                className="min-h-11 shrink-0 text-sm font-semibold text-navy-700 underline underline-offset-4 sm:hidden"
+              >
+                Reset saved answers
+              </button>
+            )}
+          </div>
         </div>
       </footer>
 

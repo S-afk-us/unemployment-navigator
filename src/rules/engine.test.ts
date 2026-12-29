@@ -8,7 +8,11 @@ import {
 } from '../types/claim'
 import { findDateProblems } from './dateChecks'
 import { computeStandardBaseYear } from './dateUtils'
-import { evaluateClaimPlan, getDefaultFilingState } from './engine'
+import {
+  evaluateClaimPlan,
+  getDefaultFilingState,
+  normalizeIntakeForFilingState,
+} from './engine'
 import { describeDue, getUpcomingSteps, isPressing } from './nextSteps'
 import { getStatePack, STATE_REGISTRY } from './states/registry'
 
@@ -560,5 +564,41 @@ describe('every state and stage', () => {
       const ids = plan.timeline.map((m) => m.id)
       expect(new Set(ids).size).toBe(ids.length)
     }
+  })
+})
+
+describe('regression tests for bug fixes', () => {
+  it('normalizes PA severance threshold choices to "unsure" when switching to a state without a threshold', () => {
+    const njIntake = normalizeIntakeForFilingState({
+      ...LAYOFF,
+      residenceState: 'NJ',
+      primaryWorkState: 'NJ',
+      receivingSeverance: 'over_threshold',
+    })
+    expect(njIntake.receivingSeverance).toBe('unsure')
+
+    const paIntake = normalizeIntakeForFilingState({
+      ...LAYOFF,
+      residenceState: 'PA',
+      primaryWorkState: 'PA',
+      receivingSeverance: 'over_threshold',
+    })
+    expect(paIntake.receivingSeverance).toBe('over_threshold')
+  })
+
+  it('surfaces date problems for invalid date pairs so ActionPlanView can warn instead of silently ignoring', () => {
+    const problems = findDateProblems(
+      {
+        ...LAYOFF,
+        startDate: '2026-12-20',
+        lastDayWorked: '2026-12-10',
+        claimStage: 'got_determination',
+        claimFiledDate: '2026-12-20',
+        determinationDate: '2026-12-15',
+      },
+      at('2026-12-29'),
+    )
+    expect(problems.lastDayWorked).toBeDefined()
+    expect(problems.determinationDate).toBeDefined()
   })
 })

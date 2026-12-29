@@ -138,4 +138,9 @@ describe('knowing whether there is anything to lose', () => {
     state.intake.firstName = 'Riley'
     expect(hasSavedAnswers(state)).toBe(true)
   })
+
+  it('stays false for a cleared state even if lastSavedAt were set', () => {
+    const state = { ...createEmptyState(), lastSavedAt: '2026-12-29T12:00:00.000Z' }
+    expect(hasSavedAnswers(state)).toBe(false)
+  })
 })

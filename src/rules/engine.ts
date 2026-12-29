@@ -68,6 +68,22 @@ export function getDefaultFilingState(intake: ClaimIntake): StateCode {
     : intake.primaryWorkState
 }
 
+/**
+ * Normalizes state-specific severance threshold answers when the filing state doesn't have
+ * a verified threshold (so underlying state matches what the dropdown shows).
+ */
+export function normalizeIntakeForFilingState(intake: ClaimIntake): ClaimIntake {
+  const pack = getStatePack(getDefaultFilingState(intake))
+  if (
+    !pack.getSeveranceThreshold &&
+    (intake.receivingSeverance === 'under_threshold' ||
+      intake.receivingSeverance === 'over_threshold')
+  ) {
+    return { ...intake, receivingSeverance: 'unsure' }
+  }
+  return intake
+}
+
 const CHECK_WITH_PAYROLL =
   'Not sure? Ask your employer’s payroll or HR which state they reported your unemployment insurance wages to. Don’t rely on Box 15 of your W-2: it shows state income tax, which can be a different state.'
 

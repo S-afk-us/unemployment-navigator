@@ -44,7 +44,7 @@ const STEPS = [
   { id: 0, title: 'About you', short: 'About you', icon: User },
   { id: 1, title: 'Where you worked', short: 'Work states', icon: Briefcase },
   { id: 2, title: 'Your employer and job', short: 'Your job', icon: Building2 },
-  { id: 3, title: 'How your job ended', short: 'How it ended', icon: FileWarning },
+  { id: 3, title: 'Reason for Separation', short: 'Separation', icon: FileWarning },
 ]
 
 type SeparationOption = {
@@ -85,7 +85,7 @@ const SEPARATION_GROUPS: Array<{
   },
   {
     heading: 'Discharge / Fired',
-    subtext: 'Pick the closest reason your employer gave — PA UC looks closely at each category.',
+    subtext: 'Pick the closest reason your employer gave — the unemployment office looks closely at each category.',
     options: [
       {
         value: 'fired_rule_violation',
@@ -188,8 +188,8 @@ const STAGE_OPTIONS: Array<{ value: ClaimStage; label: string; hint: string }> =
   { value: 'not_yet', label: 'Haven’t filed yet', hint: 'Starting from scratch' },
   {
     value: 'reopen_or_additional',
-    label: 'Already have a claim from the last 12 months',
-    hint: 'Need to reopen it, or add a new job loss (an “additional claim”)',
+    label: 'Need to reopen my claim or file an additional',
+    hint: 'Already have a claim from the last 12 months',
   },
   { value: 'initial_submitted', label: 'Filed my claim', hint: 'Waiting for a decision or first payment' },
   { value: 'got_determination', label: 'Got a decision notice (determination)', hint: 'Says if you qualify or how much you’d get, such as Form UC-44F' },
@@ -800,7 +800,9 @@ export function IntakeWizard({
 
             <div>
               <label htmlFor="field-feinStatus" className="block text-base font-semibold text-slate-800">
-                Do you have your employer’s tax ID number (FEIN) or PA UC account number?
+                {filingState.code === 'PA'
+                  ? 'Do you have your employer’s tax ID number (FEIN) or PA UC account number?'
+                  : 'Do you have your employer’s tax ID number (FEIN) or state UI account number?'}
               </label>
               <p id="field-feinStatus-hint" className="mt-0.5 text-sm text-slate-600">
                 Found in Box b of your W-2. Do NOT enter the number here — just tell us if you have it handy.
@@ -1111,10 +1113,10 @@ export function IntakeWizard({
 
               <div className="mt-5 border-t border-slate-100 pt-5">
                 <label htmlFor="field-overpaymentStatus" className="block text-base font-semibold text-slate-800">
-                  Do you owe back any unemployment benefits?
+                  Do you have a current overpayment with the department?
                 </label>
                 <p id="field-overpaymentStatus-hint" className="mt-0.5 text-sm text-slate-600">
-                  This is called an overpayment. It affects how much of each weekly payment you get.
+                  If you owe back past unemployment benefits, it affects how much of each weekly payment you get.
                 </p>
                 <select
                   id="field-overpaymentStatus"
@@ -1137,11 +1139,10 @@ export function IntakeWizard({
 
               <div className="mt-5 border-t border-slate-100 pt-5">
                 <label htmlFor="field-needsBackdate" className="block text-base font-semibold text-slate-800">
-                  Do you need your claim to start earlier than this week?
+                  Do you need to backdate this claim?
                 </label>
                 <p id="field-needsBackdate-hint" className="mt-0.5 text-sm text-slate-600">
-                  This is called backdating. Choose Yes if you missed weeks before the current
-                  Sunday–Saturday week.
+                  Choose Yes if you need your claim to start earlier than the current Sunday–Saturday week.
                 </p>
                 <select
                   id="field-needsBackdate"

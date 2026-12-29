@@ -9,8 +9,10 @@ import {
   Pencil,
   PhoneCall,
   Printer,
+  RotateCcw,
   XCircle,
 } from 'lucide-react'
+import { findDateProblems, type DateField } from '../rules/dateChecks'
 import { formatCompactDate } from '../rules/dateUtils'
 import { findTerms, getGlossary } from '../rules/glossary'
 import { describeDue, getUpcomingSteps, isPressing } from '../rules/nextSteps'
@@ -41,6 +43,7 @@ interface ActionPlanViewProps {
   onToggleDocument: (id: string) => void
   onOverrideFilingState: (state: StateCode | null) => void
   onEditIntake: (target?: IntakeTarget) => void
+  onResetAll?: () => void
 }
 
 type PlanTab = 'steps' | 'headsUp' | 'dates' | 'documents' | 'calls'
@@ -413,6 +416,7 @@ export function ActionPlanView({
   onToggleDocument,
   onOverrideFilingState,
   onEditIntake,
+  onResetAll,
 }: ActionPlanViewProps) {
   const [activeTab, setActiveTab] = useState<PlanTab>('steps')
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
@@ -432,6 +436,9 @@ export function ActionPlanView({
   const filingDateNeeded = filing.status === 'date_needed'
   const mainTel = splitPhoneNumbers(phoneKit.primaryNumber).find((part) => part.tel)?.tel
   const skippedQuestions = getSkippedQuestions(intake)
+  const dateProblemEntries = Object.entries(findDateProblems(intake, new Date())) as Array<
+    [DateField, string]
+  >
 
   const completedSet = new Set(completedActionIds)
   const checkedDocSet = new Set(checkedDocumentIds)
@@ -489,10 +496,10 @@ export function ActionPlanView({
     <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 sm:py-10">
       {/* Print-only title header */}
       <div className="print-only mb-5 hidden border-b-2 border-navy-800 pb-3">
-        <h1 className="text-xl font-bold text-navy-900">
+        <p className="text-xl font-bold text-navy-900">
           ClaimPath Unemployment Action Packet
           {intake.firstName ? ` — ${intake.firstName}` : ''}
-        </h1>
+        </p>
         <p className="text-sm text-slate-600">
           Filing State: {statePack.name} ({statePack.code}) • Base Year:{' '}
           {filingDateNeeded ? 'add your filing date' : baseYear.quarterLabel} • Generated{' '}
@@ -523,8 +530,16 @@ export function ActionPlanView({
         onShowStep={showStep}
       />
 
-      {(filingDateNeeded || skippedQuestions.length > 0) && (
+      {(dateProblemEntries.length > 0 || filingDateNeeded || skippedQuestions.length > 0) && (
         <div className="mt-4 divide-y divide-amber-300 rounded-2xl border border-amber-300 bg-amber-50 px-5 text-base leading-relaxed text-amber-950">
+          {dateProblemEntries.length > 0 && (
+            <PlanGap
+              buttonLabel="Fix date"
+              onFix={() => onEditIntake(dateProblemEntries[0][0])}
+            >
+              <strong>One of your dates couldn’t be used.</strong> {dateProblemEntries[0][1]}
+            </PlanGap>
+          )}
           {filingDateNeeded && (
             <PlanGap buttonLabel="Add filing date" onFix={() => onEditIntake('claimFiledDate')}>
               <strong>When did you file your claim?</strong> We need that date to work out some of
@@ -621,6 +636,16 @@ export function ActionPlanView({
           <ExternalLink className="h-4 w-4" aria-hidden="true" />
           {isUnlisted ? 'Find my state’s site' : `${statePack.agencyShortName} website`}
         </a>
+        {onResetAll && (
+          <button
+            type="button"
+            onClick={onResetAll}
+            className={`${QUIET_BUTTON} sm:hidden`}
+          >
+            <RotateCcw className="h-4 w-4" aria-hidden="true" />
+            Reset
+          </button>
+        )}
       </div>
 
       <nav
