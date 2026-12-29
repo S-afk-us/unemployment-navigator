@@ -1,54 +1,407 @@
-import { useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   AlertTriangle,
-  CalendarClock,
   CheckCircle2,
   ChevronDown,
-  ChevronUp,
   Circle,
-  ClipboardCheck,
   ExternalLink,
-  FileText,
-  Globe2,
   Info,
   Pencil,
   PhoneCall,
   Printer,
-  ShieldAlert,
-  Sparkles,
   XCircle,
 } from 'lucide-react'
+import { formatCompactDate } from '../rules/dateUtils'
+import { findTerms, getGlossary } from '../rules/glossary'
+import { describeDue, getUpcomingSteps, isPressing } from '../rules/nextSteps'
 import { STATE_OPTIONS } from '../rules/states/registry'
-import type { ActionPlan, ResolvedAction } from '../rules/schema'
-import type { ActionCategory, ClaimIntake, StateCode } from '../types/claim'
+import type {
+  ActionPlan,
+  GlossaryTerm,
+  ResolvedAction,
+  ResolvedDocument,
+  ResolvedFlag,
+} from '../rules/schema'
+import {
+  getSkippedQuestions,
+  type ActionPriority,
+  type ClaimIntake,
+  type StateCode,
+} from '../types/claim'
+import { splitPhoneNumbers } from '../utils/phone'
+import type { IntakeTarget } from '../utils/screens'
+import { PhoneText } from './PhoneText'
 
 interface ActionPlanViewProps {
   plan: ActionPlan
   intake: ClaimIntake
   completedActionIds: string[]
   checkedDocumentIds: string[]
-  filingStateOverride: StateCode | null
   onToggleAction: (id: string) => void
   onToggleDocument: (id: string) => void
   onOverrideFilingState: (state: StateCode | null) => void
-  onEditIntake: () => void
+  onEditIntake: (target?: IntakeTarget) => void
 }
 
-type PlanTab = 'checklist' | 'eligibility' | 'timeline' | 'prep'
+type PlanTab = 'steps' | 'headsUp' | 'dates' | 'documents' | 'calls'
 
-const CATEGORY_LABELS: Record<ActionCategory, string> = {
-  file_online: 'File Online',
-  forms_documents: 'Forms & Docs',
-  phone_appointment: 'Phone & Appts',
-  certification: 'Certifications',
-  follow_up_appeal: 'Appeals & Tax',
+const STEP_GROUPS: Array<{ title: string; priorities: ActionPriority[] }> = [
+  { title: 'Most important', priorities: ['critical'] },
+  { title: 'Do these too', priorities: ['high', 'recommended'] },
+  { title: 'Only if you need them', priorities: ['conditional'] },
+]
+
+const DOCUMENT_GROUPS: Array<{ title: string; requirement: ResolvedDocument['requirement'] }> = [
+  { title: 'You’ll need these', requirement: 'essential' },
+  { title: 'Only if they apply to you', requirement: 'if_applicable' },
+  { title: 'Good to have', requirement: 'helpful' },
+]
+
+/** Most serious first. */
+const FLAG_GROUPS: Array<{ title: string; severities: Array<ResolvedFlag['severity']> }> = [
+  { title: 'Could affect your claim', severities: ['blocker', 'caution'] },
+  { title: 'Good to know', severities: ['positive', 'info'] },
+]
+
+const FLAG_ICONS: Record<
+  ResolvedFlag['severity'],
+  { icon: typeof Info; label: string; className: string }
+> = {
+  blocker: { icon: XCircle, label: 'Important limit', className: 'text-rose-700' },
+  caution: { icon: AlertTriangle, label: 'Be careful', className: 'text-amber-700' },
+  positive: { icon: CheckCircle2, label: 'Good sign', className: 'text-teal-700' },
+  info: { icon: Info, label: 'Good to know', className: 'text-navy-600' },
 }
 
-const PRIORITY_STYLES: Record<ResolvedAction['priority'], { label: string; className: string }> = {
-  critical: { label: 'Critical', className: 'bg-rose-50 text-rose-800 ring-rose-200' },
-  high: { label: 'High', className: 'bg-amber-50 text-amber-800 ring-amber-200' },
-  recommended: { label: 'Recommended', className: 'bg-navy-50 text-navy-700 ring-navy-200' },
-  conditional: { label: 'If Needed', className: 'bg-slate-100 text-slate-700 ring-slate-200' },
+const QUIET_BUTTON =
+  'inline-flex min-h-11 items-center gap-2 text-base font-semibold text-navy-700 underline-offset-4 hover:underline'
+
+/** The one thing to do first, then the next few dates after it. */
+function NextStepPanel({
+  plan,
+  completedActionIds,
+  onAddNoticeDate,
+  onShowStep,
+}: {
+  plan: ActionPlan
+  completedActionIds: string[]
+  onAddNoticeDate: () => void
+  onShowStep: (id: string) => void
+}) {
+  const upcoming = getUpcomingSteps(plan.actions, completedActionIds)
+  const next = upcoming[0] ?? plan.actions.find((a) => !completedActionIds.includes(a.id))
+  const later = upcoming.slice(1, 4)
+
+  if (!next) {
+    return (
+      <div className="print-break-avoid mt-6 rounded-2xl border border-teal-600 bg-white p-5">
+        <h2 className="text-xl font-bold text-teal-800">You’ve checked off every step</h2>
+        <p className="mt-1 text-base leading-relaxed text-slate-700">
+          Keep certifying on schedule, and open any letters right away.
+        </p>
+      </div>
+    )
+  }
+
+  const askForNoticeDate = next.deadlineOnNotice && Boolean(plan.statePack.appealDays)
+
+  return (
+    <div className="print-break-avoid print-shadow-none mt-6 rounded-2xl border border-navy-300 bg-white p-5 shadow-elevated sm:p-6">
+      <h2
+        className={`text-xl font-bold leading-snug ${isPressing(next) ? 'text-rose-700' : 'text-navy-900'}`}
+      >
+        {describeDue(next)}
+      </h2>
+      <p className="mt-1 text-base font-semibold leading-snug text-navy-900">{next.title}</p>
+
+      <div className="no-print mt-4 flex flex-wrap items-center gap-x-5 gap-y-2">
+        {askForNoticeDate && (
+          <button
+            type="button"
+            onClick={onAddNoticeDate}
+            className="inline-flex min-h-11 items-center rounded-xl bg-navy-700 px-4 py-2.5 text-left text-base font-semibold text-white transition hover:bg-navy-800"
+          >
+            Add the date on my notice
+          </button>
+        )}
+        {next.officialLink && (
+          <a
+            href={next.officialLink.url}
+            target="_blank"
+            rel="noreferrer"
+            className={
+              askForNoticeDate
+                ? QUIET_BUTTON
+                : 'inline-flex min-h-11 items-center gap-2 rounded-xl bg-navy-700 px-4 py-2.5 text-base font-semibold text-white transition hover:bg-navy-800'
+            }
+          >
+            <span>{next.officialLink.label}</span>
+            <ExternalLink className="h-4 w-4 shrink-0" aria-hidden="true" />
+          </a>
+        )}
+        <button type="button" onClick={() => onShowStep(next.id)} className={QUIET_BUTTON}>
+          How to do this
+        </button>
+      </div>
+
+      {later.length > 0 && (
+        <ul
+          aria-label="Coming up after that"
+          className="mt-4 divide-y divide-slate-200 border-t border-slate-200 text-base"
+        >
+          {later.map((step) => (
+            <li
+              key={step.id}
+              className="flex flex-col gap-x-4 py-3 last:pb-0 sm:flex-row sm:justify-between"
+            >
+              <span className="text-navy-900">{step.dueName ?? step.title}</span>
+              <span
+                className={`tabular-nums ${isPressing(step) ? 'font-semibold text-rose-700' : 'text-slate-600'}`}
+              >
+                {describeDue(step)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+/** Something missing that would make the plan more accurate, with a way to add it. */
+function PlanGap({
+  children,
+  buttonLabel,
+  onFix,
+}: {
+  children: ReactNode
+  buttonLabel: string
+  onFix: () => void
+}) {
+  return (
+    <div className="flex flex-col items-start gap-x-6 gap-y-2 py-4 sm:flex-row sm:items-center sm:justify-between">
+      <p>{children}</p>
+      <button
+        type="button"
+        onClick={onFix}
+        className="no-print min-h-11 shrink-0 rounded-xl border border-amber-700 bg-white px-4 py-2 text-base font-semibold text-amber-950 transition hover:bg-amber-100"
+      >
+        {buttonLabel}
+      </button>
+    </div>
+  )
+}
+
+/** One tab of the plan. Every tab is printed, whichever one is open on screen. */
+function PlanSection({
+  title,
+  isOpen,
+  children,
+}: {
+  title: string
+  isOpen: boolean
+  children: ReactNode
+}) {
+  return (
+    <section className={`mt-6 ${isOpen ? 'block' : 'hidden print:block'}`}>
+      <h2 className="sr-only print:not-sr-only print:mb-3 print:text-xl print:font-bold">{title}</h2>
+      <div className="space-y-7">{children}</div>
+    </section>
+  )
+}
+
+/** A heading over one white box of rows. */
+function RowGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div>
+      <h3 className="text-xl font-bold text-navy-900">{title}</h3>
+      <div className="mt-3 divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white">
+        {children}
+      </div>
+    </div>
+  )
+}
+
+/** What the official words nearby mean. On paper, they are listed once at the end instead. */
+function WordMeanings({ terms }: { terms: GlossaryTerm[] }) {
+  return terms.map(({ term, meaning }) => (
+    <p key={term} className="print:hidden">
+      <strong className="font-semibold text-navy-900">What “{term.toLowerCase()}” means:</strong>{' '}
+      {meaning}
+    </p>
+  ))
+}
+
+function StepRow({
+  action,
+  terms,
+  done,
+  expanded,
+  onToggleDone,
+  onToggleExpanded,
+}: {
+  action: ResolvedAction
+  terms: GlossaryTerm[]
+  done: boolean
+  expanded: boolean
+  onToggleDone: () => void
+  onToggleExpanded: () => void
+}) {
+  return (
+    <article className="print-break-avoid flex items-start gap-1 px-2 sm:px-4">
+      <button
+        type="button"
+        onClick={onToggleDone}
+        aria-label={`${done ? 'Mark incomplete' : 'Mark complete'}: ${action.title}`}
+        className="mt-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-slate-500 transition hover:text-teal-700"
+      >
+        {done ? <CheckCircle2 className="h-6 w-6 text-teal-700" aria-hidden="true" /> : <Circle className="h-6 w-6" aria-hidden="true" />}
+      </button>
+
+      <div className="min-w-0 flex-1">
+        <h4>
+          <button
+            type="button"
+            id={`step-${action.id}`}
+            onClick={onToggleExpanded}
+            aria-expanded={expanded}
+            aria-controls={`step-${action.id}-details`}
+            className="group flex w-full items-start justify-between gap-3 rounded-lg py-4 pr-2 text-left"
+          >
+            <span>
+              <span
+                className={`block text-base font-semibold leading-snug group-hover:underline group-hover:underline-offset-4 ${
+                  done ? 'text-slate-500 line-through' : 'text-navy-900'
+                }`}
+              >
+                {action.title}
+              </span>
+              {(!done || action.recurs) && (
+                <span
+                  className={`mt-1 block text-sm ${
+                    isPressing(action) ? 'font-semibold text-rose-700' : 'text-slate-600'
+                  }`}
+                >
+                  {describeDue(action)}
+                </span>
+              )}
+            </span>
+            <ChevronDown
+              aria-hidden="true"
+              className={`no-print mt-0.5 h-5 w-5 shrink-0 text-slate-500 transition-transform ${expanded ? 'rotate-180' : ''}`}
+            />
+          </button>
+        </h4>
+
+        {/* Always printed, so the paper copy is complete. */}
+        <div
+          id={`step-${action.id}-details`}
+          className={`max-w-[60ch] space-y-4 pb-6 pr-2 text-base leading-relaxed text-slate-700 ${
+            expanded ? 'block' : 'hidden print:block'
+          }`}
+        >
+          <p>
+            <PhoneText>{action.summary}</PhoneText>
+          </p>
+
+          {action.officialLink && (
+            <a
+              href={action.officialLink.url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-navy-300 px-4 py-2 font-semibold leading-snug text-navy-800 transition hover:bg-navy-50"
+            >
+              <span>{action.officialLink.label}</span>
+              <ExternalLink className="h-4 w-4 shrink-0" aria-hidden="true" />
+            </a>
+          )}
+
+          {action.phoneInfo && (
+            <p>
+              {action.phoneInfo.label}:{' '}
+              <PhoneText>{action.phoneInfo.number}</PhoneText>
+              {action.phoneInfo.hours && (
+                <span className="block text-sm text-slate-600">
+                  <PhoneText>{action.phoneInfo.hours}</PhoneText>
+                </span>
+              )}
+            </p>
+          )}
+
+          {action.substeps && action.substeps.length > 0 && (
+            <div>
+              <h5 className="font-semibold text-navy-900">How to do it</h5>
+              <ol className="mt-1 list-decimal space-y-1.5 pl-6">
+                {action.substeps.map((sub) => (
+                  <li key={sub}>
+                    <PhoneText>{sub}</PhoneText>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
+
+          {action.phoneScript && action.phoneScript.length > 0 && (
+            <div>
+              <h5 className="font-semibold text-navy-900">What to say</h5>
+              <ul className="mt-1 list-disc space-y-1.5 pl-6">
+                {action.phoneScript.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <p>
+            <strong className="font-semibold text-navy-900">Why it matters:</strong>{' '}
+            {action.whyItMatters}
+          </p>
+          {action.formCode && (
+            <p>
+              <strong className="font-semibold text-navy-900">Form:</strong> {action.formCode}
+            </p>
+          )}
+          <WordMeanings terms={terms} />
+        </div>
+      </div>
+    </article>
+  )
+}
+
+function DocumentRow({
+  doc,
+  checked,
+  onToggle,
+}: {
+  doc: ResolvedDocument
+  checked: boolean
+  onToggle: () => void
+}) {
+  return (
+    <label className="print-break-avoid flex cursor-pointer items-start gap-4 p-4 sm:px-5">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={onToggle}
+        className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-400 accent-teal-700"
+      />
+      <span className="min-w-0 max-w-[60ch]">
+        <span
+          className={`block text-base font-semibold leading-snug ${
+            checked ? 'text-slate-500 line-through' : 'text-navy-900'
+          }`}
+        >
+          {doc.label}
+        </span>
+        <span className={`mt-1 text-base text-slate-700 ${checked ? 'hidden print:block' : 'block'}`}>
+          {doc.whyNeeded}
+        </span>
+        <span className={`mt-1 text-sm text-slate-600 ${checked ? 'hidden print:block' : 'block'}`}>
+          Where to find it: {doc.whereToFind}
+        </span>
+      </span>
+    </label>
+  )
 }
 
 export function ActionPlanView({
@@ -56,795 +409,524 @@ export function ActionPlanView({
   intake,
   completedActionIds,
   checkedDocumentIds,
-  filingStateOverride,
   onToggleAction,
   onToggleDocument,
   onOverrideFilingState,
   onEditIntake,
 }: ActionPlanViewProps) {
-  const [activeTab, setActiveTab] = useState<PlanTab>('checklist')
-  const [categoryFilter, setCategoryFilter] = useState<ActionCategory | 'all'>('all')
-  const [hideDone, setHideDone] = useState(false)
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>(() => {
-    const first = plan.actions[0]?.id
-    return first ? { [first]: true } : {}
-  })
+  const [activeTab, setActiveTab] = useState<PlanTab>('steps')
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
+  const [showStateHelp, setShowStateHelp] = useState(false)
+  const [stepToShow, setStepToShow] = useState<{ id: string } | null>(null)
+
+  useEffect(() => {
+    if (!stepToShow) return
+    const step = document.getElementById(`step-${stepToShow.id}`)
+    step?.scrollIntoView({ block: 'start' })
+    step?.focus({ preventScroll: true })
+  }, [stepToShow])
+
+  const { statePack, routing, filing, baseYear, phoneKit } = plan
+  const isUnlisted = statePack.code === 'OTHER'
+  const filingStateOptions = STATE_OPTIONS.filter((s) => routing.filingStateOptions.includes(s.code))
+  const filingDateNeeded = filing.status === 'date_needed'
+  const mainTel = splitPhoneNumbers(phoneKit.primaryNumber).find((part) => part.tel)?.tel
+  const skippedQuestions = getSkippedQuestions(intake)
 
   const completedSet = new Set(completedActionIds)
   const checkedDocSet = new Set(checkedDocumentIds)
-
-  const totalActions = plan.actions.length
-  const doneActions = plan.actions.filter((a) => completedSet.has(a.id)).length
-  const totalDocs = plan.documents.length
+  const doneSteps = plan.actions.filter((a) => completedSet.has(a.id)).length
   const doneDocs = plan.documents.filter((d) => checkedDocSet.has(d.id)).length
-  const totalItems = totalActions + totalDocs
-  const doneItems = doneActions + doneDocs
-  const pct = totalItems > 0 ? Math.round((doneItems / totalItems) * 100) : 0
-  const criticalRemaining = plan.actions.filter(
-    (a) => a.priority === 'critical' && !completedSet.has(a.id),
+  const glossary = getGlossary(statePack)
+  const flagGroups = FLAG_GROUPS.map(({ title, severities }) => ({
+    title,
+    flags: severities.flatMap((s) => plan.eligibilityFlags.filter((f) => f.severity === s)),
+  }))
+  // Every heads-up is open at once, so each word is only explained the first time it comes up.
+  const flagTerms = new Map<string, GlossaryTerm[]>()
+  const explained = new Set<GlossaryTerm>()
+  for (const flag of flagGroups.flatMap((group) => group.flags)) {
+    const newTerms = findTerms([flag.title, flag.detail, flag.tip], glossary).filter(
+      (term) => !explained.has(term),
+    )
+    newTerms.forEach((term) => explained.add(term))
+    flagTerms.set(flag.id, newTerms)
+  }
+  const planTerms = findTerms(
+    [JSON.stringify([plan.intro, plan.actions, plan.eligibilityFlags, plan.timeline, plan.documents])],
+    glossary,
+  )
+
+  const warningCount = plan.eligibilityFlags.filter((f) =>
+    FLAG_GROUPS[0].severities.includes(f.severity),
   ).length
 
-  const filteredActions = plan.actions.filter((action) => {
-    if (categoryFilter !== 'all' && action.category !== categoryFilter) return false
-    if (hideDone && completedSet.has(action.id)) return false
-    return true
-  })
+  // The first two notes can change where someone files, so they are never tucked away.
+  const mainNotes = plan.intro.notes.slice(0, 2)
+  const moreNotes = [...plan.intro.notes.slice(2), routing.liableVsAgentNote].filter(Boolean)
+  const hasStateHelp = moreNotes.length > 0 || filingStateOptions.length > 1
 
-  const toggleExpand = (id: string) => {
-    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))
+  const tabs: Array<{ id: PlanTab; label: string }> = [
+    { id: 'steps', label: 'Steps' },
+    { id: 'headsUp', label: warningCount > 0 ? `Heads-up (${warningCount})` : 'Heads-up' },
+    { id: 'dates', label: 'Dates' },
+    { id: 'documents', label: 'Documents' },
+    { id: 'calls', label: 'Calls' },
+  ]
+
+  const toggleStepDone = (id: string) => {
+    if (!completedSet.has(id)) setExpandedIds((prev) => ({ ...prev, [id]: false }))
+    onToggleAction(id)
   }
 
-  const handlePrint = () => {
-    window.print()
+  const showStep = (id: string) => {
+    setActiveTab('steps')
+    setExpandedIds((prev) => ({ ...prev, [id]: true }))
+    setStepToShow({ id })
   }
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
+    <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 sm:py-10">
       {/* Print-only title header */}
       <div className="print-only mb-5 hidden border-b-2 border-navy-800 pb-3">
-        <div className="flex items-end justify-between">
-          <div>
-            <h1 className="text-xl font-bold text-navy-900">
-              ClaimPath Unemployment Action Packet
-              {intake.firstName ? ` — ${intake.firstName}` : ''}
-            </h1>
-            <p className="text-xs text-slate-600">
-              Filing State: {plan.statePack.name} ({plan.statePack.code}) • Base Year:{' '}
-              {plan.baseYear.quarterLabel}
-            </p>
-          </div>
-          <p className="text-[10px] text-slate-500">
-            Generated {new Date(plan.generatedAt).toLocaleDateString()} • Independent Guide
-          </p>
-        </div>
+        <h1 className="text-xl font-bold text-navy-900">
+          ClaimPath Unemployment Action Packet
+          {intake.firstName ? ` — ${intake.firstName}` : ''}
+        </h1>
+        <p className="text-sm text-slate-600">
+          Filing State: {statePack.name} ({statePack.code}) • Base Year:{' '}
+          {filingDateNeeded ? 'add your filing date' : baseYear.quarterLabel} • Generated{' '}
+          {new Date(plan.generatedAt).toLocaleDateString()} • Independent Guide
+        </p>
       </div>
 
-      {/* Routing & Base Year Hero Card */}
-      <section className="print-break-avoid print-shadow-none overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
-        <div className="grid gap-6 p-5 sm:p-7 lg:grid-cols-12">
-          <div className="lg:col-span-8">
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide ${
-                  plan.routing.hasFullRulesForRecommended
-                    ? 'bg-teal-50 text-teal-800 ring-1 ring-inset ring-teal-600/20'
-                    : 'bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-600/20'
-                }`}
-              >
-                <Globe2 className="h-3.5 w-3.5" />
-                {plan.routing.hasFullRulesForRecommended
-                  ? `${plan.statePack.name} Full Rules`
-                  : `${plan.statePack.name} Routing Mode`}
-              </span>
-              {plan.routing.isInterstate && (
-                <span className="inline-flex rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold text-sky-800 ring-1 ring-inset ring-sky-200">
-                  {plan.routing.recommendCombinedWageClaim
-                    ? 'Combined Wage Claim (Multi-State)'
-                    : 'Interstate Claim'}
-                </span>
-              )}
-              {intake.firstName && (
-                <span className="text-xs font-medium text-slate-500">
-                  Prepared for {intake.firstName}
-                </span>
-              )}
-            </div>
+      <h1
+        tabIndex={-1}
+        className="text-[28px] font-extrabold leading-tight tracking-tight text-navy-900 [text-wrap:balance] focus:outline-none sm:text-[32px]"
+      >
+        {plan.intro.headline}
+      </h1>
+      <p className="mt-3 max-w-[65ch] text-base leading-relaxed text-slate-700">
+        {plan.intro.explanation}
+      </p>
+      {!routing.hasFullRulesForRecommended && (
+        <p className="mt-2 max-w-[65ch] text-base font-semibold leading-relaxed text-amber-900">
+          We only cover the basics for {isUnlisted ? 'your state' : statePack.name}. Check the
+          details on the official site.
+        </p>
+      )}
 
-            <h1 className="mt-3 text-2xl font-extrabold tracking-tight text-navy-900 sm:text-[28px]">
-              {plan.routing.headline}
-            </h1>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600">{plan.routing.explanation}</p>
+      <NextStepPanel
+        plan={plan}
+        completedActionIds={completedActionIds}
+        onAddNoticeDate={() => onEditIntake('determinationDate')}
+        onShowStep={showStep}
+      />
 
-            {plan.routing.interstateNotes.length > 0 && (
-              <ul className="mt-3 space-y-1.5 rounded-xl border border-sky-200 bg-sky-50/70 p-3.5 text-xs text-sky-950">
-                {plan.routing.interstateNotes.map((note, idx) => (
-                  <li key={idx} className="flex items-start gap-2">
-                    <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-600" />
-                    <span>{note}</span>
-                  </li>
-                ))}
-                {plan.routing.liableVsAgentNote && (
-                  <li className="flex items-start gap-2 border-t border-sky-200/80 pt-2">
-                    <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-700" />
-                    <span>{plan.routing.liableVsAgentNote}</span>
-                  </li>
-                )}
-              </ul>
-            )}
-
-            <div className="no-print mt-4 flex flex-wrap items-center gap-2.5">
-              <a
-                href={plan.statePack.officialPortalUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-2 rounded-xl bg-navy-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-navy-800"
-              >
-                <span>Open Official {plan.statePack.agencyShortName} Portal</span>
-                <ExternalLink className="h-4 w-4" />
-              </a>
-
-              <button
-                type="button"
-                onClick={handlePrint}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
-              >
-                <Printer className="h-4 w-4" />
-                <span>Print / Save PDF</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onEditIntake}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                <span>Edit Info</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Right stats box: Progress + Base Year + Override */}
-          <div className="space-y-4 lg:col-span-4">
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <div className="flex items-end justify-between">
-                <div>
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                    Your Progress
-                  </p>
-                  <p className="mt-0.5 text-2xl font-extrabold tabular-nums text-navy-900">
-                    {pct}%
-                  </p>
-                </div>
-                <p className="text-right text-xs font-medium text-slate-600 tabular-nums">
-                  {doneActions}/{totalActions} steps
-                  <br />
-                  {doneDocs}/{totalDocs} docs
-                </p>
-              </div>
-              <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-200">
-                <div
-                  className="h-full rounded-full bg-teal-600 transition-all duration-300"
-                  style={{ width: `${pct}%` }}
-                />
-              </div>
-              {criticalRemaining > 0 ? (
-                <p className="mt-2 text-xs font-medium text-rose-700">
-                  {criticalRemaining} critical {criticalRemaining === 1 ? 'step' : 'steps'} left to complete
-                </p>
-              ) : (
-                <p className="mt-2 text-xs font-medium text-teal-700">
-                  All critical steps checked off!
-                </p>
-              )}
-            </div>
-
-            <div className="rounded-xl border border-navy-100 bg-navy-50/60 p-4">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-navy-700">
-                Estimated Base Year (If Filing Today)
-              </p>
-              <p className="mt-1 text-sm font-bold text-navy-900 tabular-nums">
-                {plan.baseYear.quarterLabel}
-              </p>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
-                {plan.baseYear.startDateLabel} – {plan.baseYear.endDateLabel}. Skips most recent
-                completed quarter ({plan.baseYear.excludedQuarterLabel.split(' ')[0]}{' '}
-                {plan.baseYear.excludedQuarterLabel.split(' ')[1]}).
-              </p>
-            </div>
-
-            {plan.routing.isInterstate && (
-              <div className="no-print">
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  Compare / Override Filing State
-                </label>
-                <select
-                  value={filingStateOverride ?? plan.routing.recommendedState}
-                  onChange={(e) => {
-                    const val = e.target.value as StateCode
-                    onOverrideFilingState(val === intake.primaryWorkState ? null : val)
-                  }}
-                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-navy-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
-                >
-                  {STATE_OPTIONS.filter(
-                    (s) =>
-                      plan.routing.allWorkStates.includes(s.code) ||
-                      s.code === intake.residenceState ||
-                      s.code === 'PA',
-                  ).map((s) => (
-                    <option key={s.code} value={s.code}>
-                      {s.name} ({s.code}) {s.fullRules ? '— Full Rules' : '— Routing'}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
+      {(filingDateNeeded || skippedQuestions.length > 0) && (
+        <div className="mt-4 divide-y divide-amber-300 rounded-2xl border border-amber-300 bg-amber-50 px-5 text-base leading-relaxed text-amber-950">
+          {filingDateNeeded && (
+            <PlanGap buttonLabel="Add filing date" onFix={() => onEditIntake('claimFiledDate')}>
+              <strong>When did you file your claim?</strong> We need that date to work out some of
+              your deadlines.
+            </PlanGap>
+          )}
+          {skippedQuestions.length > 0 && (
+            <PlanGap
+              buttonLabel={skippedQuestions.length === 1 ? 'Answer it' : 'Answer them'}
+              onFix={() => onEditIntake(skippedQuestions[0])}
+            >
+              <strong>
+                You skipped {skippedQuestions.length}{' '}
+                {skippedQuestions.length === 1 ? 'question' : 'questions'}.
+              </strong>{' '}
+              We treated {skippedQuestions.length === 1 ? 'it' : 'them'} as “not sure”, so some steps
+              may not fit you.
+            </PlanGap>
+          )}
         </div>
-      </section>
+      )}
 
-      {/* Sub-Navigation Tabs */}
-      <div className="no-print mt-6 flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
-        {[
-          { id: 'checklist' as PlanTab, label: 'Action Checklist', count: totalActions, icon: ClipboardCheck },
-          { id: 'eligibility' as PlanTab, label: 'Heads-Up & Rules', count: plan.eligibilityFlags.length, icon: ShieldAlert },
-          { id: 'timeline' as PlanTab, label: 'Deadlines & Timeline', count: plan.timeline.length, icon: CalendarClock },
-          { id: 'prep' as PlanTab, label: 'Docs & Phone Prep Kit', count: totalDocs, icon: PhoneCall },
-        ].map((tab) => {
-          const Icon = tab.icon
+      {(mainNotes.length > 0 || hasStateHelp) && (
+        <div className="mt-8 max-w-[65ch] space-y-2 text-base leading-relaxed text-slate-700">
+          <h2 className="text-xl font-bold text-navy-900">Is this the right state?</h2>
+          {mainNotes.map((note) => (
+            <p key={note}>{note}</p>
+          ))}
+          {hasStateHelp && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowStateHelp(!showStateHelp)}
+                aria-expanded={showStateHelp}
+                aria-controls="state-help"
+                className={`no-print ${QUIET_BUTTON}`}
+              >
+                <span>More about which state to use</span>
+                <ChevronDown
+                  aria-hidden="true"
+                  className={`h-5 w-5 shrink-0 transition-transform ${showStateHelp ? 'rotate-180' : ''}`}
+                />
+              </button>
+              <div
+                id="state-help"
+                className={`space-y-2 ${showStateHelp ? 'block' : 'hidden print:block'}`}
+              >
+                {moreNotes.map((note) => (
+                  <p key={note}>{note}</p>
+                ))}
+                {filingStateOptions.length > 1 && (
+                  <div className="no-print pt-2">
+                    <label htmlFor="filing-state-override" className="font-semibold text-navy-900">
+                      Filing in a different state?
+                    </label>
+                    <select
+                      id="filing-state-override"
+                      value={routing.recommendedState}
+                      onChange={(e) => {
+                        const val = e.target.value as StateCode
+                        onOverrideFilingState(val === routing.defaultState ? null : val)
+                      }}
+                      className="mt-1 block min-h-11 w-full rounded-xl border border-slate-400 bg-white px-3 py-2 text-base text-navy-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200 sm:max-w-sm"
+                    >
+                      {filingStateOptions.map((s) => (
+                        <option key={s.code} value={s.code}>
+                          {s.name} ({s.fullRules ? 'full guide' : 'basics only'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      <div className="no-print mt-4 flex flex-wrap items-center gap-x-6">
+        <button type="button" onClick={() => onEditIntake()} className={QUIET_BUTTON}>
+          <Pencil className="h-4 w-4" aria-hidden="true" />
+          Edit my answers
+        </button>
+        <button type="button" onClick={() => window.print()} className={QUIET_BUTTON}>
+          <Printer className="h-4 w-4" aria-hidden="true" />
+          Print or save
+        </button>
+        <a
+          href={statePack.officialPortalUrl}
+          target="_blank"
+          rel="noreferrer"
+          className={QUIET_BUTTON}
+        >
+          <ExternalLink className="h-4 w-4" aria-hidden="true" />
+          {isUnlisted ? 'Find my state’s site' : `${statePack.agencyShortName} website`}
+        </a>
+      </div>
+
+      <nav
+        aria-label="Plan sections"
+        className="no-print mt-6 flex justify-between overflow-x-auto border-b border-slate-300 sm:justify-start sm:gap-x-6"
+      >
+        {tabs.map((tab) => {
           const active = activeTab === tab.id
           return (
             <button
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+              aria-current={active ? 'true' : undefined}
+              className={`min-h-12 min-w-11 shrink-0 whitespace-nowrap border-b-[3px] px-1 text-sm font-semibold transition-colors focus-visible:-outline-offset-2 sm:text-base ${
                 active
-                  ? 'bg-navy-700 text-white shadow-sm'
-                  : 'bg-white text-slate-700 ring-1 ring-inset ring-slate-200 hover:bg-slate-50'
+                  ? 'border-navy-700 text-navy-900'
+                  : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-navy-900'
               }`}
             >
-              <Icon className="h-4 w-4" />
-              <span>{tab.label}</span>
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-                  active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
-                }`}
-              >
-                {tab.count}
-              </span>
+              {tab.label}
             </button>
           )
         })}
-      </div>
+      </nav>
 
-      {/* SECTION 1: ACTION CHECKLIST */}
-      <section className={`mt-6 ${activeTab === 'checklist' ? 'block' : 'hidden print:block'}`}>
-        <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => setCategoryFilter('all')}
-              className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
-                categoryFilter === 'all'
-                  ? 'bg-navy-800 text-white'
-                  : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              All ({plan.actions.length})
-            </button>
-            {(Object.keys(CATEGORY_LABELS) as ActionCategory[]).map((cat) => {
-              const count = plan.actions.filter((a) => a.category === cat).length
-              if (count === 0) return null
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setCategoryFilter(cat)}
-                  className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
-                    categoryFilter === cat
-                      ? 'bg-navy-800 text-white'
-                      : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  {CATEGORY_LABELS[cat]} ({count})
-                </button>
-              )
-            })}
-          </div>
-
-          <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-600">
-            <input
-              type="checkbox"
-              checked={hideDone}
-              onChange={(e) => setHideDone(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
-            />
-            Hide completed
-          </label>
-        </div>
-
-        <h2 className="print-only mb-3 hidden text-base font-bold text-navy-900">
-          1. Personalized Action Checklist
-        </h2>
-
-        <div className="space-y-3">
-          {filteredActions.length === 0 ? (
-            <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center">
-              <CheckCircle2 className="mx-auto h-8 w-8 text-teal-600" />
-              <p className="mt-2 text-sm font-semibold text-navy-900">
-                No matching remaining items in this filter.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setCategoryFilter('all')
-                  setHideDone(false)
-                }}
-                className="mt-2 text-xs font-semibold text-navy-700 underline"
-              >
-                Show all steps
-              </button>
-            </div>
-          ) : (
-            filteredActions.map((action) => {
-              const done = completedSet.has(action.id)
-              const expanded = Boolean(expandedIds[action.id])
-              const pri = PRIORITY_STYLES[action.priority]
-
-              return (
-                <article
-                  key={action.id}
-                  className={`print-break-avoid print-shadow-none overflow-hidden rounded-2xl border bg-white shadow-card transition ${
-                    done ? 'border-teal-200 bg-teal-50/20' : 'border-slate-200 hover:border-slate-300'
-                  }`}
-                >
-                  <div className="flex items-start gap-3 p-4 sm:p-5">
-                    <button
-                      type="button"
-                      onClick={() => onToggleAction(action.id)}
-                      aria-label={done ? 'Mark incomplete' : 'Mark complete'}
-                      className="mt-0.5 shrink-0 text-slate-400 transition hover:text-teal-600 focus:outline-none"
-                    >
-                      {done ? (
-                        <CheckCircle2 className="h-6 w-6 text-teal-600" />
-                      ) : (
-                        <Circle className="h-6 w-6" />
-                      )}
-                    </button>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ring-1 ring-inset ${pri.className}`}
-                        >
-                          {pri.label}
-                        </span>
-                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                          {CATEGORY_LABELS[action.category]}
-                        </span>
-                        {action.formCode && (
-                          <span className="rounded-full bg-navy-50 px-2 py-0.5 text-[10px] font-semibold text-navy-700">
-                            Form {action.formCode}
-                          </span>
-                        )}
-                        <span
-                          className={`text-[11px] font-semibold ${
-                            action.isUrgentDate ? 'text-rose-700' : 'text-slate-500'
-                          }`}
-                        >
-                          {action.computedDueLabel ?? action.timingLabel}
-                        </span>
-                      </div>
-
-                      <h3
-                        className={`mt-2 text-base font-bold leading-snug ${
-                          done ? 'text-slate-500 line-through' : 'text-navy-900'
-                        }`}
-                      >
-                        {action.title}
-                      </h3>
-                      <p className="mt-1 text-sm leading-relaxed text-slate-600">{action.summary}</p>
-
-                      {/* Inline quick link/phone */}
-                      <div className="mt-3 flex flex-wrap items-center gap-2.5">
-                        {action.officialLink && (
-                          <a
-                            href={action.officialLink.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-navy-50 px-3 py-1.5 text-xs font-semibold text-navy-800 transition hover:bg-navy-100"
-                          >
-                            <span>{action.officialLink.label}</span>
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
-                        {action.phoneInfo && (
-                          <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 ring-1 ring-inset ring-amber-200">
-                            <PhoneCall className="h-3 w-3" />
-                            <span>
-                              {action.phoneInfo.label}: {action.phoneInfo.number}
-                            </span>
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => toggleExpand(action.id)}
-                          className="no-print ml-auto inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-navy-800"
-                        >
-                          <span>{expanded ? 'Hide details' : 'How to do this'}</span>
-                          {expanded ? (
-                            <ChevronUp className="h-3.5 w-3.5" />
-                          ) : (
-                            <ChevronDown className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                      </div>
-
-                      {/* Expanded Details (always shown in print) */}
-                      <div
-                        className={`mt-4 space-y-3 border-t border-slate-100 pt-3.5 ${
-                          expanded ? 'block' : 'hidden print:block'
-                        }`}
-                      >
-                        <div className="rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-700">
-                          <strong className="font-semibold text-navy-900">Why it matters: </strong>
-                          {action.whyItMatters}
-                        </div>
-
-                        {action.substeps && action.substeps.length > 0 && (
-                          <div>
-                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                              Step-by-step details
-                            </p>
-                            <ol className="mt-1.5 space-y-1.5 pl-4 text-xs leading-relaxed text-slate-700 list-decimal">
-                              {action.substeps.map((sub, i) => (
-                                <li key={i}>{sub}</li>
-                              ))}
-                            </ol>
-                          </div>
-                        )}
-
-                        {action.phoneScript && action.phoneScript.length > 0 && (
-                          <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3">
-                            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-900">
-                              Call talking points
-                            </p>
-                            <ul className="mt-1.5 space-y-1 pl-4 text-xs leading-relaxed text-amber-950 list-disc">
-                              {action.phoneScript.map((line, i) => (
-                                <li key={i}>{line}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </article>
-              )
-            })
-          )}
-        </div>
-      </section>
-
-      {/* SECTION 2: ELIGIBILITY HEADS-UP */}
-      <section className={`mt-6 ${activeTab === 'eligibility' ? 'block' : 'hidden print:block'}`}>
-        <h2 className="print-only mb-3 mt-6 hidden text-base font-bold text-navy-900">
-          2. Eligibility &amp; Heads-Up Notes ({plan.statePack.agencyShortName})
-        </h2>
-
-        <div className="grid gap-4 md:grid-cols-2">
-          {plan.eligibilityFlags.map((flag) => {
-            const styles = {
-              positive: {
-                wrap: 'border-emerald-200 bg-emerald-50/60',
-                badge: 'bg-emerald-100 text-emerald-800',
-                icon: CheckCircle2,
-                iconColor: 'text-emerald-600',
-                label: 'Good Sign',
-              },
-              caution: {
-                wrap: 'border-amber-200 bg-amber-50/70',
-                badge: 'bg-amber-100 text-amber-900',
-                icon: AlertTriangle,
-                iconColor: 'text-amber-600',
-                label: 'Heads-Up',
-              },
-              blocker: {
-                wrap: 'border-rose-200 bg-rose-50/70',
-                badge: 'bg-rose-100 text-rose-800',
-                icon: XCircle,
-                iconColor: 'text-rose-600',
-                label: 'Important Limit',
-              },
-              info: {
-                wrap: 'border-sky-200 bg-sky-50/60',
-                badge: 'bg-sky-100 text-sky-800',
-                icon: Info,
-                iconColor: 'text-sky-600',
-                label: 'Good to Know',
-              },
-            }[flag.severity]
-            const Icon = styles.icon
-
-            return (
-              <div
-                key={flag.id}
-                className={`print-break-avoid rounded-2xl border p-5 ${styles.wrap}`}
-              >
-                <div className="flex items-start gap-3">
-                  <Icon className={`mt-0.5 h-5 w-5 shrink-0 ${styles.iconColor}`} />
-                  <div>
-                    <span
-                      className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${styles.badge}`}
-                    >
-                      {styles.label}
-                    </span>
-                    <h3 className="mt-2 text-base font-bold text-slate-900">{flag.title}</h3>
-                    <p className="mt-1.5 text-xs leading-relaxed text-slate-700">{flag.detail}</p>
-                    <p className="mt-2.5 rounded-lg bg-white/80 px-3 py-2 text-xs font-medium text-slate-800 ring-1 ring-inset ring-slate-200/70">
-                      <strong className="font-semibold">Tip:</strong> {flag.tip}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-
-        {/* Official Disclaimer */}
-        <div className="mt-5 rounded-2xl border border-slate-200 bg-white p-5 text-xs leading-relaxed text-slate-600 shadow-card">
-          <strong className="text-navy-900">Disclaimer:</strong> Final eligibility decisions are
-          made exclusively by {plan.statePack.agencyName} based on official employer-reported wage
-          records and separation fact-finding. Always verify current thresholds and deadlines inside
-          your official state portal.
-        </div>
-      </section>
-
-      {/* SECTION 3: TIMELINE & DEADLINES */}
-      <section className={`mt-6 ${activeTab === 'timeline' ? 'block' : 'hidden print:block'}`}>
-        <h2 className="print-only mb-3 mt-6 hidden text-base font-bold text-navy-900">
-          3. Key Deadlines &amp; Certification Timeline
-        </h2>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-card sm:p-7">
-          <p className="text-xs text-slate-600">
-            Dates below are calculated from today
-            {intake.lastDayWorked ? `, your last day worked (${intake.lastDayWorked})` : ''}
-            {intake.determinationDate ? `, and your Determination Date (${intake.determinationDate})` : ''}
-            . Weekend deadlines automatically shift to the next business day.
+      <PlanSection title="Steps" isOpen={activeTab === 'steps'}>
+        <div className="no-print flex items-center gap-4">
+          <p className="shrink-0 text-base text-slate-700 tabular-nums">
+            {doneSteps} of {plan.actions.length} done
           </p>
-
-          <div className="mt-6 space-y-0">
-            {plan.timeline.map((ms, idx) => {
-              const dotClass = {
-                now: 'bg-navy-700 ring-navy-100',
-                upcoming: 'bg-teal-600 ring-teal-100',
-                deadline: 'bg-amber-600 ring-amber-100',
-                ongoing: 'bg-slate-500 ring-slate-100',
-                overdue: 'bg-rose-600 ring-rose-100',
-              }[ms.status]
-              const pillClass = {
-                now: 'bg-navy-50 text-navy-800',
-                upcoming: 'bg-teal-50 text-teal-800',
-                deadline: 'bg-amber-50 text-amber-900',
-                ongoing: 'bg-slate-100 text-slate-700',
-                overdue: 'bg-rose-100 text-rose-800',
-              }[ms.status]
-              const isLast = idx === plan.timeline.length - 1
-
-              return (
-                <div key={ms.id} className="print-break-avoid relative flex gap-4 pb-6">
-                  {!isLast && (
-                    <span
-                      className="absolute left-[11px] top-6 h-full w-0.5 bg-slate-200"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span
-                    className={`relative mt-1 h-6 w-6 shrink-0 rounded-full ring-4 ${dotClass}`}
-                  />
-                  <div className="flex-1 rounded-xl border border-slate-200 bg-slate-50/50 p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-sm font-bold text-navy-900">{ms.title}</h3>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold tabular-nums text-navy-800">
-                          {ms.dateLabel}
-                        </span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${pillClass}`}
-                        >
-                          {ms.relativeLabel}
-                        </span>
-                      </div>
-                    </div>
-                    <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{ms.detail}</p>
-                  </div>
-                </div>
-              )
-            })}
+          <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-200" aria-hidden="true">
+            <div
+              className="h-full rounded-full bg-teal-600 transition-[width] duration-300"
+              style={{ width: `${(doneSteps / Math.max(plan.actions.length, 1)) * 100}%` }}
+            />
           </div>
         </div>
-      </section>
 
-      {/* SECTION 4: DOCS & PHONE PREP KIT */}
-      <section className={`mt-6 ${activeTab === 'prep' ? 'block' : 'hidden print:block'}`}>
-        <h2 className="print-only mb-3 mt-6 hidden text-base font-bold text-navy-900">
-          4. Document Checklist &amp; Phone Call Prep Kit
-        </h2>
+        {STEP_GROUPS.map((group) => {
+          const steps = plan.actions.filter((a) => group.priorities.includes(a.priority))
+          if (steps.length === 0) return null
+          return (
+            <RowGroup key={group.title} title={group.title}>
+              {steps.map((action) => (
+                <StepRow
+                  key={action.id}
+                  action={action}
+                  terms={findTerms(
+                    [
+                      action.title,
+                      action.summary,
+                      action.whyItMatters,
+                      ...(action.substeps ?? []),
+                      ...(action.phoneScript ?? []),
+                    ],
+                    glossary,
+                  )}
+                  done={completedSet.has(action.id)}
+                  expanded={Boolean(expandedIds[action.id])}
+                  onToggleDone={() => toggleStepDone(action.id)}
+                  onToggleExpanded={() =>
+                    setExpandedIds((prev) => ({ ...prev, [action.id]: !prev[action.id] }))
+                  }
+                />
+              ))}
+            </RowGroup>
+          )
+        })}
+      </PlanSection>
 
-        <div className="grid gap-6 lg:grid-cols-12">
-          {/* Document checklist */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-card lg:col-span-6">
-            <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <FileText className="h-5 w-5 text-navy-700" />
-                <h3 className="text-base font-bold text-navy-900">Documents to Gather</h3>
-              </div>
-              <span className="text-xs font-semibold tabular-nums text-teal-700">
-                {doneDocs}/{totalDocs} ready
-              </span>
-            </div>
-
-            <div className="mt-4 space-y-2.5">
-              {plan.documents.map((doc) => {
-                const checked = checkedDocSet.has(doc.id)
-                const badgeClass =
-                  doc.requirement === 'essential'
-                    ? 'bg-rose-50 text-rose-700'
-                    : doc.requirement === 'if_applicable'
-                      ? 'bg-amber-50 text-amber-800'
-                      : 'bg-slate-100 text-slate-600'
-
+      <PlanSection title="Heads-up" isOpen={activeTab === 'headsUp'}>
+        {flagGroups.map(({ title, flags }) => {
+          if (flags.length === 0) return null
+          return (
+            <RowGroup key={title} title={title}>
+              {flags.map((flag) => {
+                const { icon: Icon, label, className } = FLAG_ICONS[flag.severity]
                 return (
-                  <label
-                    key={doc.id}
-                    className={`print-break-avoid flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition ${
-                      checked
-                        ? 'border-teal-200 bg-teal-50/40'
-                        : 'border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => onToggleDocument(doc.id)}
-                      className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                  <article key={flag.id} className="print-break-avoid flex items-start gap-4 p-4 sm:p-5">
+                    <Icon
+                      role="img"
+                      aria-label={label}
+                      className={`mt-0.5 h-5 w-5 shrink-0 ${className}`}
                     />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`text-sm font-semibold ${
-                            checked ? 'text-slate-500 line-through' : 'text-navy-900'
-                          }`}
-                        >
-                          {doc.label}
-                        </span>
-                        <span
-                          className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase ${badgeClass}`}
-                        >
-                          {doc.requirement.replace('_', ' ')}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 text-xs text-slate-600">{doc.whyNeeded}</p>
-                      <p className="mt-0.5 text-[11px] font-medium text-slate-500">
-                        Where to find: {doc.whereToFind}
+                    <div className="max-w-[60ch] space-y-2 text-base leading-relaxed text-slate-700">
+                      <h4 className="font-semibold leading-snug text-navy-900">{flag.title}</h4>
+                      <p>
+                        <PhoneText>{flag.detail}</PhoneText>
                       </p>
+                      <p>
+                        <strong className="font-semibold text-navy-900">Tip:</strong>{' '}
+                        <PhoneText>{flag.tip}</PhoneText>
+                      </p>
+                      <WordMeanings terms={flagTerms.get(flag.id) ?? []} />
                     </div>
-                  </label>
+                  </article>
                 )
               })}
-            </div>
+            </RowGroup>
+          )
+        })}
+
+        <p className="max-w-[65ch] text-sm leading-relaxed text-slate-600">
+          {isUnlisted ? 'Your state’s unemployment agency' : statePack.agencyName} makes the final
+          decision about whether you qualify, based on wage records from your employer and what each
+          of you says about how the job ended. Always check current limits and deadlines on the
+          official site.
+        </p>
+      </PlanSection>
+
+      <PlanSection title="Dates" isOpen={activeTab === 'dates'}>
+        <p className="max-w-[65ch] text-base leading-relaxed text-slate-700">
+          {filing.status === 'not_filed'
+            ? 'You haven’t filed yet, so these dates assume you file today. They will move if you wait.'
+            : filing.date
+              ? `Counted from the date you filed (${formatCompactDate(filing.date)}).`
+              : 'Add the date you filed to calculate your deadlines.'}{' '}
+          If a date on an official notice is different, follow the notice.
+        </p>
+
+        <ul className="divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white">
+          {plan.timeline.map((ms) => {
+            const isDone = Boolean(ms.actionId && completedSet.has(ms.actionId))
+            const action = plan.actions.find((a) => a.id === ms.actionId)
+            const urgent =
+              !isDone && (ms.status === 'overdue' || Boolean(action && isPressing(action)))
+            return (
+              <li
+                key={ms.id}
+                className="print-break-avoid gap-x-6 p-4 sm:grid sm:grid-cols-[10rem_1fr] sm:p-5"
+              >
+                <div className="mb-2 sm:mb-0">
+                  <p className="text-base font-semibold tabular-nums text-navy-900">{ms.dateLabel}</p>
+                  <p
+                    className={`text-sm ${urgent ? 'font-semibold text-rose-700' : 'text-slate-600'}`}
+                  >
+                    {isDone ? 'Done' : ms.relativeLabel}
+                  </p>
+                </div>
+                <div className="text-base">
+                  <h3 className="font-semibold leading-snug text-navy-900">{ms.title}</h3>
+                  <p className="mt-1 leading-relaxed text-slate-700">
+                    <PhoneText>{ms.detail}</PhoneText>
+                  </p>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+
+        <div className="print-break-avoid max-w-[65ch] text-base leading-relaxed text-slate-700">
+          <h3 className="text-xl font-bold text-navy-900">Your estimated base year</h3>
+          <p className="mt-2">
+            {filingDateNeeded ? (
+              'Add the date you filed to see this. It depends on when your claim started.'
+            ) : (
+              <>
+                <strong className="font-semibold text-navy-900">
+                  {baseYear.startDateLabel} – {baseYear.endDateLabel}
+                </strong>{' '}
+                ({baseYear.quarterLabel}){filing.status === 'not_filed' && ', if you file today'}.
+                This is usually the period of wages your claim is based on. It skips the most recent
+                completed quarter ({baseYear.excludedQuarterLabel.split(' ').slice(0, 2).join(' ')}).
+              </>
+            )}
+          </p>
+        </div>
+      </PlanSection>
+
+      <PlanSection title="Documents" isOpen={activeTab === 'documents'}>
+        <p className="no-print text-base text-slate-700 tabular-nums">
+          {doneDocs} of {plan.documents.length} ready
+        </p>
+        {DOCUMENT_GROUPS.map((group) => {
+          const docs = plan.documents.filter((d) => d.requirement === group.requirement)
+          if (docs.length === 0) return null
+          return (
+            <RowGroup key={group.title} title={group.title}>
+              {docs.map((doc) => (
+                <DocumentRow
+                  key={doc.id}
+                  doc={doc}
+                  checked={checkedDocSet.has(doc.id)}
+                  onToggle={() => onToggleDocument(doc.id)}
+                />
+              ))}
+            </RowGroup>
+          )
+        })}
+      </PlanSection>
+
+      <PlanSection title="Calls" isOpen={activeTab === 'calls'}>
+        <div className="space-y-8 text-base leading-relaxed text-slate-700">
+          <div className="print-break-avoid rounded-2xl border border-slate-200 bg-white p-5">
+            <h3 className="font-semibold leading-snug text-navy-900">{phoneKit.agencyName}</h3>
+            {mainTel ? (
+              <a
+                href={`tel:${mainTel}`}
+                className="my-3 flex min-h-12 items-center justify-center gap-2.5 rounded-xl bg-navy-700 px-5 py-2.5 text-xl font-bold tabular-nums text-white transition hover:bg-navy-800 print:my-0 print:block print:bg-white print:p-0 print:text-navy-900 sm:inline-flex"
+              >
+                <PhoneCall className="no-print h-5 w-5 shrink-0" aria-hidden="true" />
+                Call {phoneKit.primaryNumber}
+              </a>
+            ) : (
+              <p className="mt-1 text-xl font-bold text-navy-900">{phoneKit.primaryNumber}</p>
+            )}
+            <p>{phoneKit.hours}</p>
+            {[
+              phoneKit.automatedOption,
+              phoneKit.spanishCertificationPhone && {
+                label: 'Español (weekly certifications)',
+                number: phoneKit.spanishCertificationPhone,
+              },
+              phoneKit.virtualAssistant && {
+                label: 'Automated virtual assistant',
+                number: phoneKit.virtualAssistant,
+              },
+            ].map(
+              (line) =>
+                line && (
+                  <p key={line.label} className="mt-3">
+                    {line.label}
+                    <span className="flex min-h-11 flex-wrap items-center gap-x-1.5">
+                      <PhoneText>{line.number}</PhoneText>
+                    </span>
+                  </p>
+                ),
+            )}
           </div>
 
-          {/* Phone Prep Kit */}
-          <div className="space-y-4 lg:col-span-6">
-            <div className="print-break-avoid rounded-2xl border border-slate-200 bg-white p-5 shadow-card">
-              <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-                <PhoneCall className="h-5 w-5 text-amber-600" />
-                <h3 className="text-base font-bold text-navy-900">Phone Call Prep Card</h3>
-              </div>
+          <div className="print-break-avoid">
+            <h3 className="text-xl font-bold text-navy-900">Have this ready</h3>
+            <dl className="mt-3 divide-y divide-slate-200 border-y border-slate-200">
+              {phoneKit.summaryLines.map((line) => (
+                <div key={line.label} className="gap-x-6 py-2.5 sm:grid sm:grid-cols-[14rem_1fr]">
+                  <dt className="text-slate-600">{line.label}</dt>
+                  <dd className="font-semibold text-navy-900">{line.value}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
 
-              <div className="mt-4 rounded-xl bg-navy-50/70 p-4">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-navy-700">
-                  {plan.phoneKit.agencyName}
-                </p>
-                <p className="mt-1 text-lg font-extrabold tabular-nums text-navy-900">
-                  {plan.phoneKit.primaryNumber}
-                </p>
-                <p className="text-xs text-slate-600">{plan.phoneKit.hours}</p>
+          <div className="print-break-avoid max-w-[65ch]">
+            <h3 className="text-xl font-bold text-navy-900">What to say</h3>
+            <ul className="mt-2 list-disc space-y-1.5 pl-6">
+              {phoneKit.scriptPoints.map((point) => (
+                <li key={point}>{point}</li>
+              ))}
+            </ul>
+          </div>
 
-                {plan.phoneKit.automatedOption && (
-                  <p className="mt-2 border-t border-navy-200/70 pt-2 text-xs text-navy-900">
-                    <strong>{plan.phoneKit.automatedOption.label}:</strong>{' '}
-                    <span className="tabular-nums">{plan.phoneKit.automatedOption.number}</span>
-                  </p>
-                )}
-                {plan.phoneKit.virtualAssistant && (
-                  <p className="mt-1 text-xs text-navy-900">
-                    <strong>Automated Virtual Assistant:</strong>{' '}
-                    <span className="tabular-nums">{plan.phoneKit.virtualAssistant}</span>
-                  </p>
-                )}
-              </div>
+          <div className="print-break-avoid max-w-[65ch]">
+            <h3 className="text-xl font-bold text-navy-900">Ask before you hang up</h3>
+            <ol className="mt-2 list-decimal space-y-1.5 pl-6">
+              {phoneKit.questionsToAsk.map((question) => (
+                <li key={question}>{question}</li>
+              ))}
+            </ol>
+          </div>
 
-              <div className="mt-4">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  Your Quick Reference Summary
-                </p>
-                <dl className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {plan.phoneKit.summaryLines.map((line) => (
-                    <div
-                      key={line.label}
-                      className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2"
-                    >
-                      <dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                        {line.label}
-                      </dt>
-                      <dd className="text-xs font-semibold text-navy-900">{line.value}</dd>
-                    </div>
-                  ))}
-                </dl>
-              </div>
-
-              <div className="mt-4">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  Suggested Opening Script
-                </p>
-                <ul className="mt-2 space-y-1.5 pl-4 text-xs leading-relaxed text-slate-700 list-disc">
-                  {plan.phoneKit.scriptPoints.map((pt, i) => (
-                    <li key={i}>{pt}</li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="mt-4">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  Questions to Ask Before Hanging Up
-                </p>
-                <ol className="mt-2 space-y-1.5 pl-4 text-xs leading-relaxed text-slate-700 list-decimal">
-                  {plan.phoneKit.questionsToAsk.map((q, i) => (
-                    <li key={i}>{q}</li>
-                  ))}
-                </ol>
-              </div>
-            </div>
-
-            {/* Writable Call Log (super useful when printed!) */}
-            <div className="print-break-avoid rounded-2xl border border-slate-200 bg-white p-5 shadow-card">
-              <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Personal Call Log (Print &amp; Fill In)
-              </p>
-              <p className="mt-1 text-[11px] text-slate-500">{plan.phoneKit.recordKeepReminder}</p>
-              <div className="mt-3 overflow-hidden rounded-xl border border-slate-200">
-                <table className="w-full text-left text-[11px]">
-                  <thead className="bg-slate-50 text-slate-600">
-                    <tr>
-                      <th className="border-b border-r border-slate-200 px-2.5 py-2 font-semibold">
-                        Date / Time
+          <div className="print-break-avoid">
+            <h3 className="text-xl font-bold text-navy-900">Keep a call log</h3>
+            <p className="mt-2 max-w-[65ch]">
+              {phoneKit.recordKeepReminder}{' '}
+              <span className="no-print">Your printed plan has a call log you can fill in.</span>
+            </p>
+            <div className="print-only mt-3 hidden">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr>
+                    {['Date / time', 'Who you spoke to', 'Ticket number / what they said'].map((title) => (
+                      <th key={title} className="w-1/3 border border-slate-400 px-2.5 py-2 font-semibold">
+                        {title}
                       </th>
-                      <th className="border-b border-r border-slate-200 px-2.5 py-2 font-semibold">
-                        Rep Name / ID
-                      </th>
-                      <th className="border-b border-slate-200 px-2.5 py-2 font-semibold">
-                        Ticket # / Outcome
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {[1, 2, 3].map((row) => (
-                      <tr key={row} className="h-9">
-                        <td className="border-b border-r border-slate-200 px-2.5 py-2">&nbsp;</td>
-                        <td className="border-b border-r border-slate-200 px-2.5 py-2">&nbsp;</td>
-                        <td className="border-b border-slate-200 px-2.5 py-2">&nbsp;</td>
-                      </tr>
                     ))}
-                  </tbody>
-                </table>
-              </div>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[1, 2, 3, 4].map((row) => (
+                    <tr key={row} className="h-14">
+                      {[1, 2, 3].map((cell) => (
+                        <td key={cell} className="border border-slate-400">
+                          &nbsp;
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
-      </section>
+      </PlanSection>
+
+      {/* Only on paper. On screen, each word is explained where it comes up. */}
+      <PlanSection title="What these words mean" isOpen={false}>
+        <dl className="space-y-1.5 text-base text-slate-700">
+          {planTerms.map(({ term, meaning }) => (
+            <div key={term} className="print-break-avoid">
+              <dt className="inline font-semibold text-navy-900">{term}:</dt>{' '}
+              <dd className="inline">{meaning}</dd>
+            </div>
+          ))}
+        </dl>
+      </PlanSection>
     </div>
   )
 }

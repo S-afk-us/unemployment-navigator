@@ -1,30 +1,50 @@
-import { useState } from 'react'
+import { useState, type ChangeEvent, type ReactNode } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
   Briefcase,
   Building2,
+  Check,
   CheckCircle2,
+  ChevronDown,
   FileWarning,
   Info,
+  Plus,
   ShieldCheck,
   User,
 } from 'lucide-react'
-import { STATE_OPTIONS } from '../rules/states/registry'
-import type { ClaimIntake, ClaimStage, EmploymentType, SeparationReason, StateCode } from '../types/claim'
+import { findDateProblems, type DateField } from '../rules/dateChecks'
+import { getClaimWeekStart, parseLocalDate, toIsoDate } from '../rules/dateUtils'
+import { getDefaultFilingState } from '../rules/engine'
+import { getStatePack, STATE_OPTIONS } from '../rules/states/registry'
+import {
+  getSkippedQuestions,
+  hasDecision,
+  type ClaimIntake,
+  type ClaimStage,
+  type EmploymentType,
+  type SeparationReason,
+  type StateCode,
+} from '../types/claim'
+import { FIELD_STEP, type IntakeTarget } from '../utils/screens'
 
 interface IntakeWizardProps {
   intake: ClaimIntake
+  /** The step to show, counted from 0. */
+  step: number
   onChange: (next: ClaimIntake) => void
+  onGoToStep: (step: number) => void
+  /** Opens the step a question is on and jumps to that question. */
+  onGoToField: (field: IntakeTarget) => void
+  onBack: () => void
   onComplete: () => void
-  onCancel: () => void
 }
 
 const STEPS = [
-  { id: 0, title: 'Personal & Location', short: 'Location', icon: User },
-  { id: 1, title: 'Work & States (18 Mos)', short: 'Work States', icon: Briefcase },
-  { id: 2, title: 'Company & Job Info', short: 'Employer', icon: Building2 },
-  { id: 3, title: 'Reason for Separation', short: 'Separation', icon: FileWarning },
+  { id: 0, title: 'About you', short: 'About you', icon: User },
+  { id: 1, title: 'Where you worked', short: 'Work states', icon: Briefcase },
+  { id: 2, title: 'Your employer and job', short: 'Your job', icon: Building2 },
+  { id: 3, title: 'How your job ended', short: 'How it ended', icon: FileWarning },
 ]
 
 type SeparationOption = {
@@ -158,22 +178,22 @@ const SEPARATION_GROUPS: Array<{
 const EMPLOYMENT_OPTIONS: Array<{ value: EmploymentType; label: string; hint: string }> = [
   { value: 'w2', label: 'Regular W-2 employee', hint: 'Standard payroll job (most common)' },
   { value: 'mixed', label: 'Mix of W-2 + 1099/gig', hint: 'Had both payroll and freelance income' },
-  { value: 'federal', label: 'Federal civilian (UCFE)', hint: 'USPS, VA, federal agency, etc.' },
-  { value: 'military', label: 'Military / Veteran (UCX)', hint: 'Recently separated active duty' },
+  { value: 'federal', label: 'Federal civilian employee', hint: 'USPS, VA, federal agency, etc. (called a UCFE claim)' },
+  { value: 'military', label: 'Military / Veteran', hint: 'Recently left active duty (called a UCX claim)' },
   { value: 'self_employed_1099', label: '1099 / Self-employed only', hint: 'Independent contractor or business owner' },
-  { value: 'unsure', label: 'Unsure', hint: 'We’ll include steps to verify' },
+  { value: 'unsure', label: 'Not sure', hint: 'Not sure if I was W-2 or 1099' },
 ]
 
 const STAGE_OPTIONS: Array<{ value: ClaimStage; label: string; hint: string }> = [
   { value: 'not_yet', label: 'Haven’t filed yet', hint: 'Starting from scratch' },
   {
     value: 'reopen_or_additional',
-    label: 'Need to reopen my claim or file an additional',
-    hint: 'Already have a benefit year from the last 12 months',
+    label: 'Already have a claim from the last 12 months',
+    hint: 'Need to reopen it, or add a new job loss (an “additional claim”)',
   },
-  { value: 'initial_submitted', label: 'Submitted initial claim', hint: 'Waiting for determination / first payments' },
-  { value: 'got_determination', label: 'Got a Determination notice', hint: 'Reviewing UC-44F or eligibility decision' },
-  { value: 'appealing', label: 'Filing or awaiting an appeal', hint: 'Preparing for a UC Referee hearing' },
+  { value: 'initial_submitted', label: 'Filed my claim', hint: 'Waiting for a decision or first payment' },
+  { value: 'got_determination', label: 'Got a decision notice (determination)', hint: 'Says if you qualify or how much you’d get, such as Form UC-44F' },
+  { value: 'appealing', label: 'Filing or awaiting an appeal', hint: 'Includes getting ready for a hearing' },
 ]
 
 const PA_COUNTIES = [
@@ -208,8 +228,45 @@ const PA_COUNTIES = [
   'York',
 ]
 
-export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeWizardProps) {
-  const [step, setStep] = useState(0)
+const usd = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  maximumFractionDigits: 0,
+})
+
+function FieldProblem({ id, children }: { id?: string; children: ReactNode }) {
+  return (
+    <p
+      id={id}
+      role="alert"
+      className="mt-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-sm font-semibold text-rose-800"
+    >
+      {children}
+    </p>
+  )
+}
+
+export function IntakeWizard({
+  intake,
+  step,
+  onChange,
+  onGoToStep,
+  onGoToField,
+  onBack,
+  onComplete,
+}: IntakeWizardProps) {
+  const [showProblems, setShowProblems] = useState(false)
+  const [openReasonGroups, setOpenReasonGroups] = useState<string[]>(() =>
+    SEPARATION_GROUPS.filter((g) =>
+      g.options.some((o) => o.value === intake.separationReason),
+    ).map((g) => g.heading),
+  )
+
+  const today = new Date()
+  const filedDate = intake.claimStage === 'not_yet' ? null : parseLocalDate(intake.claimFiledDate)
+  const filingState = getStatePack(getDefaultFilingState(intake))
+  const claimWeekStart = getClaimWeekStart(filedDate ?? today)
+  const severance = filingState.getSeveranceThreshold?.(claimWeekStart)
 
   const update = <K extends keyof ClaimIntake>(field: K, value: ClaimIntake[K]) => {
     onChange({ ...intake, [field]: value })
@@ -224,32 +281,61 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
     )
   }
 
+  const skipped = getSkippedQuestions(intake)
+  const dateProblems = findDateProblems(intake, today)
+
+  /** While someone is still typing the year, wait until they try to move on. */
+  const problemWith = (field: DateField): string | undefined =>
+    showProblems || parseLocalDate(intake[field]) ? dateProblems[field] : undefined
+
+  const dateInputProps = (field: DateField, hintId?: string) => ({
+    id: `field-${field}`,
+    type: 'date' as const,
+    value: intake[field],
+    onChange: (e: ChangeEvent<HTMLInputElement>) => update(field, e.target.value),
+    'aria-invalid': problemWith(field) ? true : undefined,
+    'aria-describedby':
+      [hintId, problemWith(field) && `field-${field}-problem`].filter(Boolean).join(' ') ||
+      undefined,
+  })
+
+  const dateProblem = (field: DateField) => {
+    const problem = problemWith(field)
+    return problem ? <FieldProblem id={`field-${field}-problem`}>{problem}</FieldProblem> : null
+  }
+
   const isMultiStatePreview =
     intake.residenceState !== intake.primaryWorkState || intake.otherWorkStates.length > 0
 
   const handleNext = () => {
-    if (step < STEPS.length - 1) {
-      setStep(step + 1)
-      window.scrollTo({ top: 0, behavior: 'smooth' })
-    } else {
-      onComplete()
-    }
-  }
+    const isLastStep = step === STEPS.length - 1
+    const needsFixing: IntakeTarget[] = [
+      ...(intake.separationReason === '' ? (['separationReason'] as const) : []),
+      ...(intake.claimStage === '' ? (['claimStage'] as const) : []),
+      ...(Object.keys(dateProblems) as DateField[]),
+    ]
+    const first = needsFixing
+      .filter((field) => isLastStep || FIELD_STEP[field] === step)
+      .sort((a, b) => FIELD_STEP[a] - FIELD_STEP[b])[0]
 
-  const handleBack = () => {
-    if (step > 0) {
-      setStep(step - 1)
-      window.scrollTo({ top: 0, behavior: 'smooth' })
+    if (first) {
+      setShowProblems(true)
+      onGoToField(first)
+      return
+    }
+    setShowProblems(false)
+    if (isLastStep) {
+      onComplete()
     } else {
-      onCancel()
+      onGoToStep(step + 1)
     }
   }
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 sm:py-10">
       {/* Privacy note */}
-      <div className="mb-5 flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs text-emerald-900">
-        <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />
+      <div className="mb-5 flex items-center gap-2.5 rounded-xl border border-teal-200 bg-teal-50 px-4 py-2.5 text-sm text-teal-900">
+        <ShieldCheck className="h-4 w-4 shrink-0 text-teal-700" aria-hidden="true" />
         <span>
           <strong>Privacy-first:</strong> Everything saves locally in your browser. Please do{' '}
           <strong>not</strong> enter your SSN, bank numbers, or passwords.
@@ -262,25 +348,32 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
           const Icon = s.icon
           const isCurrent = step === s.id
           const isPast = step > s.id
+          const skippedHere = isPast ? skipped.filter((f) => FIELD_STEP[f] === s.id).length : 0
           return (
             <button
               key={s.id}
               type="button"
-              onClick={() => setStep(s.id)}
-              className={`flex flex-col items-center gap-1.5 rounded-xl border px-2 py-2.5 text-center transition sm:flex-row sm:justify-center sm:gap-2 sm:px-3 ${
+              onClick={() => onGoToStep(s.id)}
+              aria-current={isCurrent ? 'step' : undefined}
+              className={`flex flex-col items-center gap-1.5 rounded-xl border px-1 py-2.5 text-center transition sm:flex-row sm:justify-center sm:gap-2 sm:px-3 ${
                 isCurrent
                   ? 'border-navy-600 bg-navy-700 text-white shadow-sm'
+                  : skippedHere > 0
+                    ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
                   : isPast
                     ? 'border-teal-200 bg-teal-50 text-teal-900 hover:bg-teal-100'
                     : 'border-slate-200 bg-white text-slate-500 hover:border-slate-300'
               }`}
             >
-              {isPast ? (
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-teal-600" />
+              {isPast && skippedHere === 0 ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-teal-600" aria-hidden="true" />
               ) : (
-                <Icon className="h-4 w-4 shrink-0" />
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
               )}
-              <span className="text-[11px] font-semibold sm:text-xs">{s.short}</span>
+              <span className="text-xs font-semibold min-[360px]:text-sm min-[360px]:leading-tight">
+                {s.short}
+                {skippedHere > 0 && <span className="block font-normal">{skippedHere} skipped</span>}
+              </span>
             </button>
           )
         })}
@@ -288,11 +381,16 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
 
       {/* Form Card */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-card sm:p-8">
-        <div className="border-b border-slate-100 pb-4">
-          <p className="text-xs font-semibold uppercase tracking-wider text-teal-700">
+        <div className="flex items-baseline justify-between gap-4 border-b border-slate-100 pb-4">
+          <h1
+            tabIndex={-1}
+            className="text-xl font-bold text-navy-900 focus:outline-none sm:text-2xl"
+          >
+            {STEPS[step].title}
+          </h1>
+          <p className="shrink-0 text-sm tabular-nums text-slate-600">
             Step {step + 1} of {STEPS.length}
           </p>
-          <h2 className="mt-1 text-xl font-bold text-navy-900 sm:text-2xl">{STEPS[step].title}</h2>
         </div>
 
         {/* STEP 1: Personal & Location */}
@@ -300,32 +398,36 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
           <div className="mt-6 space-y-6">
             <div className="grid gap-5 sm:grid-cols-2">
               <div>
-                <label className="block text-sm font-semibold text-slate-800">
-                  First name <span className="font-normal text-slate-400">(optional)</span>
+                <label htmlFor="field-firstName" className="block text-base font-semibold text-slate-800">
+                  First name <span className="font-normal text-slate-500">(optional)</span>
                 </label>
-                <p className="mt-0.5 text-xs text-slate-500">Just used to label your printable packet.</p>
+                <p id="field-firstName-hint" className="mt-0.5 text-sm text-slate-600">Only used to label your printed plan.</p>
                 <input
+                  id="field-firstName"
+                  aria-describedby="field-firstName-hint"
                   type="text"
                   value={intake.firstName}
                   onChange={(e) => update('firstName', e.target.value)}
                   placeholder="e.g. Jordan"
-                  className="mt-2 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  className="mt-2 w-full rounded-xl border border-slate-300 min-h-11 px-3.5 py-2.5 text-base text-slate-900 placeholder:text-slate-500 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 />
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-slate-800">
+                <label htmlFor="field-residenceState" className="block text-base font-semibold text-slate-800">
                   State where you currently live
                 </label>
-                <p className="mt-0.5 text-xs text-slate-500">Helps check interstate &amp; workforce offices.</p>
+                <p id="field-residenceState-hint" className="mt-0.5 text-sm text-slate-600">Helps work out where to file and where to register for job services.</p>
                 <select
+                  id="field-residenceState"
+                  aria-describedby="field-residenceState-hint"
                   value={intake.residenceState}
                   onChange={(e) => update('residenceState', e.target.value as StateCode)}
-                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 >
                   {STATE_OPTIONS.map((s) => (
                     <option key={s.code} value={s.code}>
-                      {s.name} {s.fullRules ? '(Full Rules)' : ''}
+                      {s.name}
                     </option>
                   ))}
                 </select>
@@ -334,19 +436,21 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
 
             {intake.residenceState === 'PA' && (
               <div>
-                <label className="block text-sm font-semibold text-slate-800">
-                  PA County <span className="font-normal text-slate-400">(optional)</span>
+                <label htmlFor="field-county" className="block text-base font-semibold text-slate-800">
+                  PA County <span className="font-normal text-slate-500">(optional)</span>
                 </label>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Included on your prep sheet when looking up your nearest PA CareerLink® office.
+                <p id="field-county-hint" className="mt-0.5 text-sm text-slate-600">
+                  Goes in your call notes, for finding your nearest PA CareerLink® office.
                 </p>
                 <input
+                  id="field-county"
+                  aria-describedby="field-county-hint"
                   type="text"
                   list="pa-counties"
                   value={intake.county}
                   onChange={(e) => update('county', e.target.value)}
-                  placeholder="Type or choose county (e.g. Allegheny, Philadelphia)"
-                  className="mt-2 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  placeholder="e.g. Allegheny"
+                  className="mt-2 w-full rounded-xl border border-slate-300 min-h-11 px-3.5 py-2.5 text-base text-slate-900 placeholder:text-slate-500 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 />
                 <datalist id="pa-counties">
                   {PA_COUNTIES.map((c) => (
@@ -358,14 +462,16 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
 
             <div className="grid gap-5 sm:grid-cols-2">
               <div>
-                <label className="block text-sm font-semibold text-slate-800">
+                <label htmlFor="field-hasValidId" className="block text-base font-semibold text-slate-800">
                   Do you have an unexpired photo ID?
                 </label>
                 <select
+                  id="field-hasValidId"
                   value={intake.hasValidId}
                   onChange={(e) => update('hasValidId', e.target.value as ClaimIntake['hasValidId'])}
-                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 >
+                  <option value="">Choose an answer</option>
                   <option value="yes">Yes — valid driver’s license, state ID, or passport</option>
                   <option value="expired_or_missing">No / expired / misplaced</option>
                   <option value="unsure">Not sure</option>
@@ -373,16 +479,18 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-slate-800">
+                <label htmlFor="field-prefersDirectDeposit" className="block text-base font-semibold text-slate-800">
                   How would you prefer to be paid?
                 </label>
                 <select
+                  id="field-prefersDirectDeposit"
                   value={intake.prefersDirectDeposit}
                   onChange={(e) =>
                     update('prefersDirectDeposit', e.target.value as ClaimIntake['prefersDirectDeposit'])
                   }
-                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 >
+                  <option value="">Choose an answer</option>
                   <option value="direct_deposit">Direct Deposit to bank account (fastest)</option>
                   <option value="debit_card">State-issued debit card</option>
                   <option value="unsure">Not sure yet</option>
@@ -392,16 +500,18 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
 
             <div className="grid gap-5 sm:grid-cols-2">
               <div>
-                <label className="block text-sm font-semibold text-slate-800">
+                <label htmlFor="field-workAuthorization" className="block text-base font-semibold text-slate-800">
                   Work authorization status
                 </label>
                 <select
+                  id="field-workAuthorization"
                   value={intake.workAuthorization}
                   onChange={(e) =>
                     update('workAuthorization', e.target.value as ClaimIntake['workAuthorization'])
                   }
-                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 >
+                  <option value="">Choose an answer</option>
                   <option value="citizen">U.S. Citizen</option>
                   <option value="work_authorized">Authorized non-citizen (EAD / Green Card / Visa)</option>
                   <option value="unsure">Prefer not to say / unsure</option>
@@ -409,15 +519,16 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-slate-800">
+                <label htmlFor="field-preferredLanguage" className="block text-base font-semibold text-slate-800">
                   Preferred language
                 </label>
                 <select
+                  id="field-preferredLanguage"
                   value={intake.preferredLanguage}
                   onChange={(e) =>
                     update('preferredLanguage', e.target.value as ClaimIntake['preferredLanguage'])
                   }
-                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 >
                   <option value="en">English</option>
                   <option value="es">Spanish (Español)</option>
@@ -432,13 +543,15 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
         {step === 1 && (
           <div className="mt-6 space-y-6">
             <div>
-              <label className="block text-sm font-semibold text-slate-800">
-                Primary state where you worked most recently
+              <label htmlFor="field-primaryWorkState" className="block text-base font-semibold text-slate-800">
+                State where you physically worked most recently
               </label>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Check Box 15 on your W-2 if you worked remotely — that shows where payroll taxes were paid.
+              <p id="field-primaryWorkState-hint" className="mt-0.5 text-sm text-slate-600">
+                If you worked from home, that’s your home state, even if the company is somewhere else.
               </p>
               <select
+                id="field-primaryWorkState"
+                aria-describedby="field-primaryWorkState-hint"
                 value={intake.primaryWorkState}
                 onChange={(e) => {
                   const nextPrimary = e.target.value as StateCode
@@ -448,24 +561,25 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
                     otherWorkStates: intake.otherWorkStates.filter((s) => s !== nextPrimary),
                   })
                 }}
-                className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                className="mt-2 w-full rounded-xl border border-slate-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
               >
                 {STATE_OPTIONS.map((s) => (
                   <option key={s.code} value={s.code}>
-                    {s.name} {s.fullRules ? '(Full Rules)' : '(Routing Mode)'}
+                    {s.name}
+                    {s.fullRules ? '' : ' (basics only)'}
                   </option>
                 ))}
               </select>
             </div>
 
             <div>
-              <label className="block text-sm font-semibold text-slate-800">
+              <p id="field-otherWorkStates-label" className="text-base font-semibold text-slate-800">
                 Did you work in any OTHER states in the last 18 months?
-              </label>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Select all that apply — triggers Combined Wage Claim (CWC) routing if more than one state.
               </p>
-              <div className="mt-3 flex flex-wrap gap-2">
+              <p id="field-otherWorkStates-hint" className="mt-0.5 text-sm text-slate-600">
+                Select all that apply. Wages from each state may count toward one claim.
+              </p>
+              <div role="group" aria-labelledby="field-otherWorkStates-label" aria-describedby="field-otherWorkStates-hint" className="mt-3 flex flex-wrap gap-2">
                 {STATE_OPTIONS.filter((s) => s.code !== intake.primaryWorkState).map((state) => {
                   const selected = intake.otherWorkStates.includes(state.code)
                   return (
@@ -473,35 +587,40 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
                       key={state.code}
                       type="button"
                       onClick={() => toggleOtherState(state.code)}
-                      className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                      aria-pressed={selected}
+                      className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border px-4 py-2 text-base font-semibold transition ${
                         selected
                           ? 'border-navy-600 bg-navy-700 text-white'
                           : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-navy-300 hover:bg-navy-50'
                       }`}
                     >
-                      {selected ? '✓ ' : '+ '}
+                      {selected ? (
+                        <Check className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <Plus className="h-4 w-4" aria-hidden="true" />
+                      )}
                       {state.code === 'OTHER' ? 'Another state' : `${state.name} (${state.code})`}
                     </button>
                   )
                 })}
               </div>
               {isMultiStatePreview && (
-                <div className="mt-3 flex items-start gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900">
-                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-600" />
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-navy-200 bg-navy-50 px-3.5 py-2.5 text-sm text-navy-800">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-navy-600" aria-hidden="true" />
                   <span>
-                    <strong>Interstate / Multi-State routing active!</strong> Your Action Plan will
-                    explain which state to file in first, Liable vs. Residence state rules, and
-                    whether to request a Combined Wage Claim.
+                    <strong>More than one state is involved.</strong> Your plan will explain where to
+                    file first, where to register for job services, and whether to ask about
+                    combining your wages.
                   </span>
                 </div>
               )}
             </div>
 
             <div>
-              <label className="block text-sm font-semibold text-slate-800">
+              <p id="field-employmentType-label" tabIndex={-1} className="text-base font-semibold focus:outline-none text-slate-800">
                 Type of employment (most recent / main job)
-              </label>
-              <div className="mt-2.5 grid gap-2.5 sm:grid-cols-2">
+              </p>
+              <div role="group" aria-labelledby="field-employmentType-label" className="mt-2.5 grid gap-2.5 sm:grid-cols-2">
                 {EMPLOYMENT_OPTIONS.map((opt) => {
                   const active = intake.employmentType === opt.value
                   return (
@@ -509,14 +628,15 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
                       key={opt.value}
                       type="button"
                       onClick={() => update('employmentType', opt.value)}
+                      aria-pressed={active}
                       className={`rounded-xl border p-3 text-left transition ${
                         active
                           ? 'border-navy-600 bg-navy-50 ring-1 ring-navy-600'
                           : 'border-slate-200 bg-white hover:border-slate-300'
                       }`}
                     >
-                      <p className="text-sm font-semibold text-navy-900">{opt.label}</p>
-                      <p className="mt-0.5 text-[11px] text-slate-500">{opt.hint}</p>
+                      <p className="text-base font-semibold leading-snug text-navy-900">{opt.label}</p>
+                      <p className="mt-0.5 text-sm text-slate-600">{opt.hint}</p>
                     </button>
                   )
                 })}
@@ -525,17 +645,20 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
 
             <div className="grid gap-5 sm:grid-cols-2">
               <div>
-                <label className="block text-sm font-semibold text-slate-800">
-                  Weeks worked over the last ~15 months
+                <label htmlFor="field-weeksWorkedInBaseYear" className="block text-base font-semibold text-slate-800">
+                  About how many weeks did you work in the last 15 months?
                 </label>
-                <p className="mt-0.5 text-xs text-slate-500">PA typically requires 18+ credit weeks.</p>
+                <p id="field-weeksWorkedInBaseYear-hint" className="mt-0.5 text-sm text-slate-600">Pennsylvania usually requires at least 18 weeks with enough pay to count (“credit weeks”).</p>
                 <select
+                  id="field-weeksWorkedInBaseYear"
+                  aria-describedby="field-weeksWorkedInBaseYear-hint"
                   value={intake.weeksWorkedInBaseYear}
                   onChange={(e) =>
                     update('weeksWorkedInBaseYear', e.target.value as ClaimIntake['weeksWorkedInBaseYear'])
                   }
-                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 >
+                  <option value="">Choose an answer</option>
                   <option value="18_plus">18 or more weeks</option>
                   <option value="under_18">Fewer than 18 weeks</option>
                   <option value="unsure">Not sure</option>
@@ -543,29 +666,34 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-slate-800">
-                  Work arrangement
+                <label htmlFor="field-workArrangement" className="block text-base font-semibold text-slate-800">
+                  Where did you do your work?
                 </label>
-                <p className="mt-0.5 text-xs text-slate-500">Helps flag remote-work W-2 state checks.</p>
+                <p id="field-workArrangement-hint" className="mt-0.5 text-sm text-slate-600">
+                  Decides which state your claim belongs to.
+                </p>
                 <select
+                  id="field-workArrangement"
+                  aria-describedby="field-workArrangement-hint"
                   value={intake.workArrangement}
                   onChange={(e) =>
                     update('workArrangement', e.target.value as ClaimIntake['workArrangement'])
                   }
-                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 >
-                  <option value="onsite">On-site in my home state</option>
+                  <option value="">Choose an answer</option>
+                  <option value="onsite">On-site at a workplace</option>
                   <option value="remote_same_state">Remote (company in same state)</option>
-                  <option value="remote_different_state">Remote (company in another state)</option>
-                  <option value="commuted_across_border">Commuted across state border</option>
+                  <option value="remote_different_state">Remote from home (company in another state)</option>
+                  <option value="commuted_across_border">On-site, in a different state from where I live</option>
                 </select>
               </div>
             </div>
 
-            <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-              <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            <fieldset>
+              <legend className="pb-1 text-base font-semibold text-slate-800">
                 Check any that also apply
-              </p>
+              </legend>
               {[
                 {
                   key: 'currentlyWorkingPartTime' as const,
@@ -584,126 +712,136 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
                   label: 'I worked for a school, university, or school contractor',
                 },
               ].map((item) => (
-                <label key={item.key} className="flex cursor-pointer items-center gap-2.5 text-sm text-slate-700">
+                <label key={item.key} className="flex min-h-11 cursor-pointer items-center gap-3 py-1.5 text-base leading-snug text-slate-700">
                   <input
                     type="checkbox"
                     checked={intake[item.key]}
                     onChange={(e) => update(item.key, e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-navy-700 focus:ring-navy-500"
+                    className="h-5 w-5 shrink-0 accent-navy-700"
                   />
                   <span>{item.label}</span>
                 </label>
               ))}
-            </div>
+            </fieldset>
           </div>
         )}
 
         {/* STEP 3: Employer & Job Info */}
         {step === 2 && (
           <div className="mt-6 space-y-6">
-            <p className="text-xs text-slate-500">
-              All text fields below are optional — adding them fills out your printable Phone Call Prep Kit so you aren’t scrambling for details.
+            <p className="text-sm text-slate-600">
+              These details are optional. Adding them puts what you’ll need for phone calls in one place on
+              your plan.
             </p>
 
             <div className="grid gap-5 sm:grid-cols-2">
               <div>
-                <label className="block text-sm font-semibold text-slate-800">
+                <label htmlFor="field-companyName" className="block text-base font-semibold text-slate-800">
                   Most recent company name
                 </label>
                 <input
+                  id="field-companyName"
                   type="text"
                   value={intake.companyName}
                   onChange={(e) => update('companyName', e.target.value)}
                   placeholder="e.g. Keystone Manufacturing LLC"
-                  className="mt-2 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  className="mt-2 w-full rounded-xl border border-slate-300 min-h-11 px-3.5 py-2.5 text-base text-slate-900 placeholder:text-slate-500 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 />
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-slate-800">
+                <label htmlFor="field-companyLocation" className="block text-base font-semibold text-slate-800">
                   Company city &amp; state
                 </label>
                 <input
+                  id="field-companyLocation"
                   type="text"
                   value={intake.companyLocation}
                   onChange={(e) => update('companyLocation', e.target.value)}
                   placeholder="e.g. Harrisburg, PA"
-                  className="mt-2 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  className="mt-2 w-full rounded-xl border border-slate-300 min-h-11 px-3.5 py-2.5 text-base text-slate-900 placeholder:text-slate-500 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 />
               </div>
             </div>
 
             <div className="grid gap-5 sm:grid-cols-3">
               <div className="sm:col-span-1">
-                <label className="block text-sm font-semibold text-slate-800">Job title</label>
+                <label htmlFor="field-jobTitle" className="block text-base font-semibold text-slate-800">Job title</label>
                 <input
+                  id="field-jobTitle"
                   type="text"
                   value={intake.jobTitle}
                   onChange={(e) => update('jobTitle', e.target.value)}
                   placeholder="e.g. Shift Lead"
-                  className="mt-2 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  className="mt-2 w-full rounded-xl border border-slate-300 min-h-11 px-3.5 py-2.5 text-base text-slate-900 placeholder:text-slate-500 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 />
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-slate-800">Start date</label>
+                <label htmlFor="field-startDate" className="block text-base font-semibold text-slate-800">Start date</label>
                 <input
-                  type="date"
-                  value={intake.startDate}
-                  onChange={(e) => update('startDate', e.target.value)}
-                  className="mt-2 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  {...dateInputProps('startDate')}
+                  max={toIsoDate(today)}
+                  className="mt-2 w-full rounded-xl border border-slate-300 min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 />
+                {dateProblem('startDate')}
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-slate-800">Last day worked</label>
+                <label htmlFor="field-lastDayWorked" className="block text-base font-semibold text-slate-800">Last day worked</label>
                 <input
-                  type="date"
-                  value={intake.lastDayWorked}
-                  onChange={(e) => update('lastDayWorked', e.target.value)}
-                  className="mt-2 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  {...dateInputProps('lastDayWorked')}
+                  min={intake.startDate || undefined}
+                  className="mt-2 w-full rounded-xl border border-slate-300 min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 />
+                {dateProblem('lastDayWorked')}
               </div>
             </div>
 
             <div>
-              <label className="block text-sm font-semibold text-slate-800">
-                Do you have your employer’s FEIN (Federal Employer ID #) or PA UC Account #?
+              <label htmlFor="field-feinStatus" className="block text-base font-semibold text-slate-800">
+                Do you have your employer’s tax ID number (FEIN) or PA UC account number?
               </label>
-              <p className="mt-0.5 text-xs text-slate-500">
+              <p id="field-feinStatus-hint" className="mt-0.5 text-sm text-slate-600">
                 Found in Box b of your W-2. Do NOT enter the number here — just tell us if you have it handy.
               </p>
               <select
+                id="field-feinStatus"
+                aria-describedby="field-feinStatus-hint"
                 value={intake.feinStatus}
                 onChange={(e) => update('feinStatus', e.target.value as ClaimIntake['feinStatus'])}
-                className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                className="mt-2 w-full rounded-xl border border-slate-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
               >
+                <option value="">Choose an answer</option>
                 <option value="yes">Yes — I have it written down</option>
                 <option value="on_w2">I can grab it from my W-2 / pay stub</option>
                 <option value="no_unsure">No — I don’t know where to find it</option>
               </select>
             </div>
 
-            <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-              <label className="flex cursor-pointer items-center gap-2.5 text-sm text-slate-700">
+            <fieldset>
+              <legend className="pb-1 text-base font-semibold text-slate-800">
+                Check any that apply
+              </legend>
+              <label className="flex min-h-11 cursor-pointer items-center gap-3 py-1.5 text-base leading-snug text-slate-700">
                 <input
                   type="checkbox"
                   checked={intake.multipleEmployersLast18Months}
                   onChange={(e) => update('multipleEmployersLast18Months', e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-navy-700 focus:ring-navy-500"
+                  className="h-5 w-5 shrink-0 accent-navy-700"
                 />
                 <span>I had more than one employer in the last 18 months</span>
               </label>
-              <label className="flex cursor-pointer items-center gap-2.5 text-sm text-slate-700">
+              <label className="flex min-h-11 cursor-pointer items-center gap-3 py-1.5 text-base leading-snug text-slate-700">
                 <input
                   type="checkbox"
                   checked={intake.hasSeparationNotice}
                   onChange={(e) => update('hasSeparationNotice', e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-navy-700 focus:ring-navy-500"
+                  className="h-5 w-5 shrink-0 accent-navy-700"
                 />
                 <span>I received a written termination/layoff notice or exit letter</span>
               </label>
-            </div>
+            </fieldset>
           </div>
         )}
 
@@ -711,87 +849,148 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
         {step === 3 && (
           <div className="mt-6 space-y-6">
             <div>
-              <label className="block text-sm font-semibold text-slate-800">
-                How did your job end (or change)?
-              </label>
-              <p className="mt-0.5 text-xs text-slate-500">
-                This shapes eligibility heads-up notes, documentation, and whether to prepare a written timeline.
+              <p id="field-separationReason-label" tabIndex={-1} className="text-base font-semibold focus:outline-none text-slate-800">
+                How did your job end (or change)?{' '}
+                <span className="font-normal text-slate-500">(required)</span>
               </p>
-              <div className="mt-4 space-y-5">
-                {SEPARATION_GROUPS.map((group) => (
-                  <div key={group.heading}>
-                    <div className="mb-2">
-                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                        {group.heading}
-                      </h3>
-                      <p className="text-[11px] text-slate-500">{group.subtext}</p>
+              <p id="field-separationReason-hint" className="mt-0.5 text-sm text-slate-600">
+                Open the group that fits, then pick the closest reason. This decides which steps,
+                documents, and warnings go in your plan.
+              </p>
+              {showProblems && intake.separationReason === '' && (
+                <FieldProblem>
+                  Choose how your job ended. If it’s complicated, open “Voluntary Quit &amp; Other” and
+                  pick “Not sure / complicated”.
+                </FieldProblem>
+              )}
+              <div role="group" aria-labelledby="field-separationReason-label" aria-describedby="field-separationReason-hint" className="mt-4 divide-y divide-slate-200 border-y border-slate-200">
+                {SEPARATION_GROUPS.map((group, groupIndex) => {
+                  const isOpen = openReasonGroups.includes(group.heading)
+                  const chosen = group.options.find((o) => o.value === intake.separationReason)
+                  return (
+                    <div key={group.heading}>
+                      <h2>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenReasonGroups((open) =>
+                              isOpen
+                                ? open.filter((h) => h !== group.heading)
+                                : [...open, group.heading],
+                            )
+                          }
+                          aria-expanded={isOpen}
+                          aria-controls={`reason-group-${groupIndex}`}
+                          className="flex w-full items-center justify-between gap-3 rounded-lg py-4 text-left"
+                        >
+                          <span>
+                            <span className="block text-base font-bold text-navy-900">
+                              {group.heading}
+                            </span>
+                            <span className="block text-sm text-slate-600">
+                              {chosen && !isOpen ? `You chose: ${chosen.label}` : group.subtext}
+                            </span>
+                          </span>
+                          <ChevronDown
+                            aria-hidden="true"
+                            className={`h-5 w-5 shrink-0 text-slate-500 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+                          />
+                        </button>
+                      </h2>
+                      <div
+                        id={`reason-group-${groupIndex}`}
+                        className={isOpen ? 'grid gap-2.5 pb-5 sm:grid-cols-2' : 'hidden'}
+                      >
+                        {group.options.map((opt) => {
+                          const active = intake.separationReason === opt.value
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => update('separationReason', opt.value)}
+                              aria-pressed={active}
+                              className={`rounded-xl border p-3 text-left transition ${
+                                active
+                                  ? opt.tone === 'caution'
+                                    ? 'border-amber-500 bg-amber-50 ring-1 ring-amber-500'
+                                    : opt.tone === 'good'
+                                      ? 'border-teal-600 bg-teal-50 ring-1 ring-teal-600'
+                                      : 'border-navy-600 bg-navy-50 ring-1 ring-navy-600'
+                                  : 'border-slate-200 bg-white hover:border-slate-300'
+                              }`}
+                            >
+                              <p className="text-base font-semibold leading-snug text-navy-900">
+                                {opt.label}
+                              </p>
+                              <p className="mt-1 text-sm leading-snug text-slate-600">
+                                {opt.hint}
+                              </p>
+                            </button>
+                          )
+                        })}
+                      </div>
                     </div>
-                    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                      {group.options.map((opt) => {
-                        const active = intake.separationReason === opt.value
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            onClick={() => update('separationReason', opt.value)}
-                            className={`rounded-xl border p-3 text-left transition ${
-                              active
-                                ? opt.tone === 'caution'
-                                  ? 'border-amber-500 bg-amber-50 ring-1 ring-amber-500'
-                                  : opt.tone === 'good'
-                                    ? 'border-teal-600 bg-teal-50 ring-1 ring-teal-600'
-                                    : 'border-navy-600 bg-navy-50 ring-1 ring-navy-600'
-                                : 'border-slate-200 bg-white hover:border-slate-300'
-                            }`}
-                          >
-                            <p className="text-[13px] font-semibold leading-snug text-navy-900">
-                              {opt.label}
-                            </p>
-                            <p className="mt-1 text-[11px] leading-snug text-slate-500">
-                              {opt.hint}
-                            </p>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </div>
 
             <div className="grid gap-5 sm:grid-cols-2">
               <div>
-                <label className="block text-sm font-semibold text-slate-800">
+                <label htmlFor="field-receivingSeverance" className="block text-base font-semibold text-slate-800">
                   Are you receiving severance pay?
                 </label>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  PA exempts severance below 40% of the statewide avg annual wage.
+                <p id="field-receivingSeverance-hint" className="mt-0.5 text-sm text-slate-600">
+                  {severance
+                    ? `${filingState.name} only deducts severance above ${usd.format(severance.amount)}${
+                        severance.isOutdated
+                          ? '. That figure is from a different year, so check the current one with the state.'
+                          : ` for claims starting in ${claimWeekStart.getFullYear()}.`
+                      }`
+                    : 'States treat severance differently. Report it when you file.'}
                 </p>
                 <select
-                  value={intake.receivingSeverance}
+                  id="field-receivingSeverance"
+                  aria-describedby="field-receivingSeverance-hint"
+                  value={
+                    severance || intake.receivingSeverance === 'none'
+                      ? intake.receivingSeverance
+                      : 'unsure'
+                  }
                   onChange={(e) =>
                     update('receivingSeverance', e.target.value as ClaimIntake['receivingSeverance'])
                   }
-                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 >
                   <option value="none">No severance</option>
-                  <option value="under_threshold">Yes — modest (under ~$28k)</option>
-                  <option value="over_threshold">Yes — larger (over ~$28k)</option>
-                  <option value="unsure">Yes — unsure of amount/impact</option>
+                  {severance && (
+                    <>
+                      <option value="under_threshold">
+                        Yes — {usd.format(severance.amount)} or less in total
+                      </option>
+                      <option value="over_threshold">
+                        Yes — more than {usd.format(severance.amount)} in total
+                      </option>
+                    </>
+                  )}
+                  <option value="unsure">
+                    {severance ? 'Yes — unsure of amount/impact' : 'Yes'}
+                  </option>
                 </select>
               </div>
 
               {intake.receivingSeverance !== 'none' && (
                 <div>
-                  <label className="block text-sm font-semibold text-slate-800">
+                  <label htmlFor="field-severanceFormat" className="block text-base font-semibold text-slate-800">
                     How is severance being paid?
                   </label>
                   <select
+                    id="field-severanceFormat"
                     value={intake.severanceFormat}
                     onChange={(e) =>
                       update('severanceFormat', e.target.value as ClaimIntake['severanceFormat'])
                     }
-                    className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                    className="mt-2 w-full rounded-xl border border-slate-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                   >
                     <option value="lump_sum">One-time lump sum</option>
                     <option value="continued_payroll">Continued regular payroll checks</option>
@@ -801,44 +1000,50 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
               )}
             </div>
 
-            <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-              <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Other payments to report
-              </p>
-              <label className="flex cursor-pointer items-center gap-2.5 text-sm text-slate-700">
+            <fieldset>
+              <legend className="pb-1 text-base font-semibold text-slate-800">
+                Are you getting any of these payments?
+              </legend>
+              <label className="flex min-h-11 cursor-pointer items-center gap-3 py-1.5 text-base leading-snug text-slate-700">
                 <input
                   type="checkbox"
                   checked={intake.receivingPtoPayout}
                   onChange={(e) => update('receivingPtoPayout', e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-navy-700 focus:ring-navy-500"
+                  className="h-5 w-5 shrink-0 accent-navy-700"
                 />
                 <span>Unused vacation / PTO payout</span>
               </label>
-              <label className="flex cursor-pointer items-center gap-2.5 text-sm text-slate-700">
+              <label className="flex min-h-11 cursor-pointer items-center gap-3 py-1.5 text-base leading-snug text-slate-700">
                 <input
                   type="checkbox"
                   checked={intake.receivingPension}
                   onChange={(e) => update('receivingPension', e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-navy-700 focus:ring-navy-500"
+                  className="h-5 w-5 shrink-0 accent-navy-700"
                 />
                 <span>Pension / employer-funded retirement payments</span>
               </label>
-              <label className="flex cursor-pointer items-center gap-2.5 text-sm text-slate-700">
+              <label className="flex min-h-11 cursor-pointer items-center gap-3 py-1.5 text-base leading-snug text-slate-700">
                 <input
                   type="checkbox"
                   checked={intake.receivingWorkersComp}
                   onChange={(e) => update('receivingWorkersComp', e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-navy-700 focus:ring-navy-500"
+                  className="h-5 w-5 shrink-0 accent-navy-700"
                 />
                 <span>Workers’ Compensation payments</span>
               </label>
-            </div>
+            </fieldset>
 
             <div className="border-t border-slate-100 pt-5">
-              <label className="block text-sm font-semibold text-slate-800">
-                Where are you in the filing process right now?
-              </label>
-              <div className="mt-2.5 grid gap-2.5 sm:grid-cols-2">
+              <p id="field-claimStage-label" tabIndex={-1} className="text-base font-semibold focus:outline-none text-slate-800">
+                Where are you in the filing process right now?{' '}
+                <span className="font-normal text-slate-500">(required)</span>
+              </p>
+              {showProblems && intake.claimStage === '' && (
+                <FieldProblem>
+                  Choose where you are in the process. Your steps and deadlines depend on it.
+                </FieldProblem>
+              )}
+              <div role="group" aria-labelledby="field-claimStage-label" className="mt-2.5 grid gap-2.5 sm:grid-cols-2">
                 {STAGE_OPTIONS.map((opt) => {
                   const active = intake.claimStage === opt.value
                   const isWide = opt.value === 'appealing'
@@ -847,6 +1052,7 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
                       key={opt.value}
                       type="button"
                       onClick={() => update('claimStage', opt.value)}
+                      aria-pressed={active}
                       className={`rounded-xl border p-3 text-left transition ${
                         isWide ? 'sm:col-span-2' : ''
                       } ${
@@ -855,40 +1061,64 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
                           : 'border-slate-200 bg-white hover:border-slate-300'
                       }`}
                     >
-                      <p className="text-sm font-semibold text-navy-900">{opt.label}</p>
-                      <p className="mt-0.5 text-[11px] text-slate-500">{opt.hint}</p>
+                      <p className="text-base font-semibold leading-snug text-navy-900">{opt.label}</p>
+                      <p className="mt-0.5 text-sm text-slate-600">{opt.hint}</p>
                     </button>
                   )
                 })}
               </div>
 
-              {(intake.claimStage === 'got_determination' || intake.claimStage === 'appealing') && (
-                <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 p-4">
-                  <label className="block text-sm font-semibold text-amber-950">
-                    Determination Date printed on your notice
+              {intake.claimStage !== '' && intake.claimStage !== 'not_yet' && (
+                <div className="mt-4 rounded-xl border border-navy-200 bg-navy-50 p-4">
+                  <label
+                    htmlFor="field-claimFiledDate"
+                    className="block text-base font-semibold text-navy-900"
+                  >
+                    When did you file your initial claim?
                   </label>
-                  <p className="mt-0.5 text-xs text-amber-900/80">
-                    Use the mailing / determination date (not the day you opened the letter) so we
-                    can calculate your exact PA 21-day appeal deadline.
+                  <p id="field-claimFiledDate-hint" className="mt-0.5 text-sm text-navy-800">
+                    {intake.claimStage === 'reopen_or_additional'
+                      ? 'Use the date you first opened the claim you’re reopening. We use it to work out which past pay counts.'
+                      : 'It’s on your confirmation page or email. Several of your deadlines are counted from this date.'}
                   </p>
                   <input
-                    type="date"
-                    value={intake.determinationDate}
-                    onChange={(e) => update('determinationDate', e.target.value)}
-                    className="mt-2 rounded-xl border border-amber-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-amber-600 focus:outline-none focus:ring-2 focus:ring-amber-200"
+                    {...dateInputProps('claimFiledDate', 'field-claimFiledDate-hint')}
+                    max={toIsoDate(today)}
+                    className="mt-2 rounded-xl border border-navy-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                   />
+                  {dateProblem('claimFiledDate')}
+                </div>
+              )}
+
+              {intake.claimStage !== '' && hasDecision(intake.claimStage) && (
+                <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 p-4">
+                  <label htmlFor="field-determinationDate" className="block text-base font-semibold text-amber-950">
+                    What “determination date” is printed on your notice?
+                  </label>
+                  <p id="field-determinationDate-hint" className="mt-0.5 text-sm text-amber-900">
+                    It may be called the mailing date. Don’t use the day you opened the letter. We use
+                    this to work out your appeal deadline.
+                  </p>
+                  <input
+                    {...dateInputProps('determinationDate', 'field-determinationDate-hint')}
+                    min={intake.claimFiledDate || undefined}
+                    max={toIsoDate(today)}
+                    className="mt-2 rounded-xl border border-amber-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-amber-600 focus:outline-none focus:ring-2 focus:ring-amber-200"
+                  />
+                  {dateProblem('determinationDate')}
                 </div>
               )}
 
               <div className="mt-5 border-t border-slate-100 pt-5">
-                <label className="block text-sm font-semibold text-slate-800">
-                  Do you have a current overpayment with the department?
+                <label htmlFor="field-overpaymentStatus" className="block text-base font-semibold text-slate-800">
+                  Do you owe back any unemployment benefits?
                 </label>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  An existing balance (non-fault vs. fault) affects how weekly benefits are paid or
-                  offset while your claim is open.
+                <p id="field-overpaymentStatus-hint" className="mt-0.5 text-sm text-slate-600">
+                  This is called an overpayment. It affects how much of each weekly payment you get.
                 </p>
                 <select
+                  id="field-overpaymentStatus"
+                  aria-describedby="field-overpaymentStatus-hint"
                   value={intake.overpaymentStatus}
                   onChange={(e) =>
                     update(
@@ -896,29 +1126,31 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
                       e.target.value as ClaimIntake['overpaymentStatus'],
                     )
                   }
-                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 >
                   <option value="none">No</option>
-                  <option value="non_fault">Yes — Non-fault overpayment</option>
-                  <option value="fault_or_fraud">Yes — Fault / fraud overpayment</option>
-                  <option value="unsure">Yes — Not sure which type</option>
+                  <option value="non_fault">Yes — and it wasn’t my fault (“non-fault”)</option>
+                  <option value="fault_or_fraud">Yes — I was found at fault, or it was fraud</option>
+                  <option value="unsure">Yes — not sure which type</option>
                 </select>
               </div>
 
               <div className="mt-5 border-t border-slate-100 pt-5">
-                <label className="block text-sm font-semibold text-slate-800">
-                  Do you need to backdate this claim?
+                <label htmlFor="field-needsBackdate" className="block text-base font-semibold text-slate-800">
+                  Do you need your claim to start earlier than this week?
                 </label>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Select Yes if you are trying to start your claim (or catch up on missed weeks)
-                  from an earlier date than this current Sunday–Saturday week.
+                <p id="field-needsBackdate-hint" className="mt-0.5 text-sm text-slate-600">
+                  This is called backdating. Choose Yes if you missed weeks before the current
+                  Sunday–Saturday week.
                 </p>
                 <select
+                  id="field-needsBackdate"
+                  aria-describedby="field-needsBackdate-hint"
                   value={intake.needsBackdate}
                   onChange={(e) =>
                     update('needsBackdate', e.target.value as ClaimIntake['needsBackdate'])
                   }
-                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
+                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 >
                   <option value="no">No</option>
                   <option value="yes">Yes — I need to request backdating</option>
@@ -926,17 +1158,17 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
                 </select>
 
                 {intake.needsBackdate === 'yes' && (
-                  <div className="mt-3 rounded-xl border border-sky-200 bg-sky-50/70 p-3.5">
-                    <label className="block text-xs font-semibold text-sky-950">
-                      Target earlier date / week you want backdated to{' '}
-                      <span className="font-normal text-sky-800">(optional)</span>
+                  <div className="mt-3 rounded-xl border border-navy-200 bg-navy-50 p-3.5">
+                    <label htmlFor="field-backdateTargetDate" className="block text-base font-semibold text-navy-900">
+                      What date should it go back to?{' '}
+                      <span className="font-normal text-navy-800">(optional)</span>
                     </label>
                     <input
-                      type="date"
-                      value={intake.backdateTargetDate}
-                      onChange={(e) => update('backdateTargetDate', e.target.value)}
-                      className="mt-1.5 rounded-xl border border-sky-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-200"
+                      {...dateInputProps('backdateTargetDate')}
+                      max={toIsoDate(today)}
+                      className="mt-1.5 rounded-xl border border-navy-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                     />
+                    {dateProblem('backdateTargetDate')}
                   </div>
                 )}
               </div>
@@ -945,23 +1177,23 @@ export function IntakeWizard({ intake, onChange, onComplete, onCancel }: IntakeW
         )}
 
         {/* Footer controls */}
-        <div className="mt-8 flex items-center justify-between border-t border-slate-100 pt-5">
+        <div className="mt-8 flex items-center justify-between gap-3 border-t border-slate-100 pt-5">
           <button
             type="button"
-            onClick={handleBack}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+            onClick={onBack}
+            className="inline-flex items-center min-h-11 gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base font-semibold text-slate-700 transition hover:bg-slate-50"
           >
-            <ArrowLeft className="h-4 w-4" />
-            <span>{step === 0 ? 'Back to Start' : 'Previous'}</span>
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            <span>Back</span>
           </button>
 
           <button
             type="button"
             onClick={handleNext}
-            className="inline-flex items-center gap-2 rounded-xl bg-navy-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-navy-800"
+            className="inline-flex items-center min-h-11 gap-2 rounded-xl bg-navy-700 px-5 py-2.5 text-base font-semibold text-white shadow-sm transition hover:bg-navy-800"
           >
-            <span>{step === STEPS.length - 1 ? 'Build My Action Plan' : 'Next Step'}</span>
-            <ArrowRight className="h-4 w-4" />
+            <span>{step === STEPS.length - 1 ? 'Build my plan' : 'Next step'}</span>
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       </div>

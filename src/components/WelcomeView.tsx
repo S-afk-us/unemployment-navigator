@@ -4,37 +4,54 @@ import {
   ClipboardList,
   Globe2,
   Lock,
+  Pencil,
   PhoneCall,
   Printer,
+  RotateCcw,
   ShieldAlert,
-  Sparkles,
 } from 'lucide-react'
+import { addDays, toIsoDate } from '../rules/dateUtils'
 import { STATE_OPTIONS } from '../rules/states/registry'
 import type { ClaimIntake } from '../types/claim'
 import { DEFAULT_INTAKE } from '../types/claim'
 
 interface WelcomeViewProps {
-  hasSavedProgress: boolean
-  onStartFresh: () => void
+  hasSavedPlan: boolean
+  hasSavedData: boolean
+  onOpenIntake: () => void
+  onStartOver: () => void
   onResumePlan: () => void
   onLoadSample: (sample: ClaimIntake) => void
   onOpenRules: () => void
 }
 
+/** The usual answers, so the examples show a finished plan with nothing skipped. */
+const TYPICAL_ANSWERS: ClaimIntake = {
+  ...DEFAULT_INTAKE,
+  hasValidId: 'yes',
+  prefersDirectDeposit: 'direct_deposit',
+  workAuthorization: 'citizen',
+  workArrangement: 'onsite',
+  employmentType: 'w2',
+  weeksWorkedInBaseYear: '18_plus',
+  feinStatus: 'on_w2',
+}
+
+/** Counted from today, so the examples' deadlines never go out of date. */
+const daysAgo = (days: number) => toIsoDate(addDays(new Date(), -days))
+
 const SAMPLE_SCENARIOS: Array<{
   id: string
-  badge: string
   title: string
   description: string
   intake: ClaimIntake
 }> = [
   {
     id: 'pa-layoff',
-    badge: 'Most common',
-    title: 'PA Layoff (Standard W-2)',
+    title: 'Laid off in Pennsylvania',
     description: 'Lived & worked in Pennsylvania, laid off due to restructuring, no severance.',
     intake: {
-      ...DEFAULT_INTAKE,
+      ...TYPICAL_ANSWERS,
       firstName: 'Jordan',
       residenceState: 'PA',
       county: 'Allegheny',
@@ -43,8 +60,7 @@ const SAMPLE_SCENARIOS: Array<{
       companyLocation: 'Pittsburgh, PA',
       jobTitle: 'Operations Coordinator',
       startDate: '2023-04-10',
-      lastDayWorked: '2026-12-18',
-      feinStatus: 'on_w2',
+      lastDayWorked: daysAgo(11),
       separationReason: 'layoff',
       hasSeparationNotice: true,
       claimStage: 'not_yet',
@@ -52,11 +68,10 @@ const SAMPLE_SCENARIOS: Array<{
   },
   {
     id: 'pa-nj-interstate',
-    badge: 'Multi-state',
-    title: 'PA Resident, Worked in NJ + PA',
-    description: 'Two work states in the last 18 months — triggers Combined Wage Claim routing.',
+    title: 'Lives in PA, worked in NJ and PA',
+    description: 'Two work states in the last 18 months, so wages from both may count toward one claim.',
     intake: {
-      ...DEFAULT_INTAKE,
+      ...TYPICAL_ANSWERS,
       firstName: 'Sam',
       residenceState: 'PA',
       county: 'Bucks',
@@ -67,8 +82,8 @@ const SAMPLE_SCENARIOS: Array<{
       companyName: 'Delaware Valley Logistics',
       companyLocation: 'Bensalem, PA',
       jobTitle: 'Supply Chain Analyst',
-      startDate: '2025-09-01',
-      lastDayWorked: '2026-12-21',
+      startDate: daysAgo(480),
+      lastDayWorked: daysAgo(8),
       feinStatus: 'yes',
       separationReason: 'contract_ended',
       claimStage: 'not_yet',
@@ -76,11 +91,10 @@ const SAMPLE_SCENARIOS: Array<{
   },
   {
     id: 'pa-fired-sev',
-    badge: 'Complex / Appeal',
-    title: 'PA Fired + Determination Notice',
-    description: 'Performance termination with severance question and an active 21-day appeal clock.',
+    title: 'Fired, and got a decision notice',
+    description: 'Let go over performance, unsure about severance, with 21 days to appeal the decision.',
     intake: {
-      ...DEFAULT_INTAKE,
+      ...TYPICAL_ANSWERS,
       firstName: 'Alex',
       residenceState: 'PA',
       county: 'Montgomery',
@@ -89,20 +103,25 @@ const SAMPLE_SCENARIOS: Array<{
       companyLocation: 'King of Prussia, PA',
       jobTitle: 'Customer Support Lead',
       startDate: '2022-02-14',
-      lastDayWorked: '2026-11-30',
-      feinStatus: 'on_w2',
+      lastDayWorked: daysAgo(29),
       separationReason: 'fired_unsatisfactory_performance',
       receivingSeverance: 'unsure',
       severanceFormat: 'lump_sum',
       claimStage: 'got_determination',
-      determinationDate: '2026-12-18',
+      claimFiledDate: daysAgo(27),
+      determinationDate: daysAgo(11),
     },
   },
 ]
 
+const SECONDARY_BUTTON =
+  'inline-flex min-h-12 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-base font-semibold text-slate-700 transition hover:bg-slate-50'
+
 export function WelcomeView({
-  hasSavedProgress,
-  onStartFresh,
+  hasSavedPlan,
+  hasSavedData,
+  onOpenIntake,
+  onStartOver,
   onResumePlan,
   onLoadSample,
   onOpenRules,
@@ -113,107 +132,113 @@ export function WelcomeView({
       <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-card">
         <div className="grid gap-8 p-6 sm:p-10 lg:grid-cols-12 lg:items-center">
           <div className="lg:col-span-7">
-            <div className="inline-flex items-center gap-2 rounded-full bg-navy-50 px-3 py-1 text-xs font-semibold text-navy-700 ring-1 ring-inset ring-navy-200">
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Built for Pennsylvania first — designed to scale nationwide</span>
-            </div>
-            <h1 className="mt-4 text-3xl font-extrabold tracking-tight text-navy-900 sm:text-4xl lg:text-[42px] lg:leading-[1.12]">
+            <h1
+              tabIndex={-1}
+              className="text-3xl font-extrabold tracking-tight text-navy-900 [text-wrap:balance] focus:outline-none sm:text-4xl lg:text-[42px] lg:leading-[1.12]"
+            >
               Know every step to file for unemployment — without the guesswork.
             </h1>
             <p className="mt-4 max-w-2xl text-base leading-relaxed text-slate-600">
               Answer a few plain-English questions about where you worked, your employer, and how
               you left. ClaimPath builds a personalized checklist of official state portals, forms,
-              phone calls, deadlines, and documents to gather — right in your browser.
+              phone calls, deadlines, and documents to gather.
+            </p>
+            <p className="mt-3 max-w-2xl text-base leading-relaxed text-slate-600">
+              Pennsylvania has the full step-by-step guide. Other states get the basics and a link to
+              the official site.
             </p>
 
             <div className="mt-7 flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                onClick={onStartFresh}
-                className="inline-flex items-center gap-2 rounded-xl bg-navy-700 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-navy-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-navy-500 focus-visible:ring-offset-2"
+                onClick={hasSavedPlan ? onResumePlan : onOpenIntake}
+                className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy-700 px-5 py-3 text-base font-semibold text-white shadow-sm transition hover:bg-navy-800"
               >
-                <span>{hasSavedProgress ? 'Edit My Info & Start Over' : 'Start My Action Plan'}</span>
-                <ArrowRight className="h-4 w-4" />
+                <span>
+                  {hasSavedPlan
+                    ? 'Resume saved plan'
+                    : hasSavedData
+                      ? 'Continue my answers'
+                      : 'Start my action plan'}
+                </span>
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </button>
 
-              {hasSavedProgress && (
-                <button
-                  type="button"
-                  onClick={onResumePlan}
-                  className="inline-flex items-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-5 py-3 text-sm font-semibold text-teal-800 transition hover:bg-teal-100"
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  <span>Resume Saved Plan</span>
+              {hasSavedPlan && (
+                <button type="button" onClick={onOpenIntake} className={SECONDARY_BUTTON}>
+                  <Pencil className="h-4 w-4" aria-hidden="true" />
+                  <span>Edit my answers</span>
+                </button>
+              )}
+
+              {hasSavedData && (
+                <button type="button" onClick={onStartOver} className={SECONDARY_BUTTON}>
+                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                  <span>Start over</span>
                 </button>
               )}
 
               <button
                 type="button"
                 onClick={onOpenRules}
-                className="inline-flex items-center gap-1.5 rounded-xl px-4 py-3 text-sm font-semibold text-slate-600 transition hover:bg-slate-100 hover:text-navy-800"
+                className="inline-flex min-h-12 items-center px-1 text-base font-semibold text-navy-700 underline-offset-4 hover:underline"
               >
-                <span>Inspect PA Rulebook</span>
+                See the state rules
               </button>
             </div>
 
-            <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-medium text-slate-500">
+            <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm font-medium text-slate-600">
               <span className="inline-flex items-center gap-1.5">
-                <Lock className="h-3.5 w-3.5 text-emerald-600" />
-                No account, no backend, no data uploaded
+                <Lock className="h-3.5 w-3.5 shrink-0 text-teal-700" aria-hidden="true" />
+                No account, and your answers stay on this device
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <Printer className="h-3.5 w-3.5 text-navy-600" />
-                Printable prep packet & phone script
+                <Printer className="h-3.5 w-3.5 shrink-0 text-teal-700" aria-hidden="true" />
+                Printable plan & phone script
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <Globe2 className="h-3.5 w-3.5 text-teal-600" />
-                Multi-state / Combined Wage Claim routing
+                <Globe2 className="h-3.5 w-3.5 shrink-0 text-teal-700" aria-hidden="true" />
+                Helps if you worked in more than one state
               </span>
             </div>
           </div>
 
           {/* Right summary card */}
           <div className="lg:col-span-5">
-            <div className="rounded-2xl border border-slate-200 bg-slate-50/90 p-5">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            <div className="border-t border-slate-200 pt-7 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
+              <h2 className="text-lg font-bold text-navy-900">
                 What your plan includes
               </h2>
               <ul className="mt-4 space-y-3.5">
                 {[
                   {
                     icon: Globe2,
-                    color: 'bg-navy-100 text-navy-700',
-                    title: 'Which state portal to file on',
-                    desc: 'Detects border commuters, remote work, and multi-state Combined Wage Claims.',
+                    title: 'Which state to file in',
+                    desc: 'Covers remote work, commuting across a state line, and jobs in more than one state.',
                   },
                   {
                     icon: ClipboardList,
-                    color: 'bg-teal-100 text-teal-700',
                     title: 'Step-by-step action checklist',
-                    desc: 'Initial filing, PA CareerLink® registration, UC-44F review, weekly certifications & forms.',
+                    desc: 'Filing, PA CareerLink® registration, weekly certifications, and the letters to watch for.',
                   },
                   {
                     icon: PhoneCall,
-                    color: 'bg-amber-100 text-amber-700',
                     title: 'Phone prep kit & scripts',
-                    desc: 'Official helpline numbers, automated PAT line, talking points, and call-log sheet.',
+                    desc: 'Official phone numbers, what to say, and a call log you can print and fill in.',
                   },
                   {
                     icon: CheckCircle2,
-                    color: 'bg-emerald-100 text-emerald-700',
                     title: 'Eligibility & deadline heads-up',
-                    desc: 'Quit vs. fired vs. layoff notes, severance rules, waiting week, and 21-day appeal math.',
+                    desc: 'What quitting, being fired, or severance can mean for your claim, and when an appeal is due.',
                   },
                 ].map((feature) => {
                   const Icon = feature.icon
                   return (
                     <li key={feature.title} className="flex items-start gap-3">
-                      <div className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${feature.color}`}>
-                        <Icon className="h-4 w-4" />
-                      </div>
+                      <Icon className="mt-0.5 h-5 w-5 shrink-0 text-navy-600" aria-hidden="true" />
                       <div>
-                        <p className="text-sm font-semibold text-navy-900">{feature.title}</p>
-                        <p className="text-xs leading-relaxed text-slate-600">{feature.desc}</p>
+                        <p className="text-base font-semibold text-navy-900">{feature.title}</p>
+                        <p className="text-sm leading-relaxed text-slate-600">{feature.desc}</p>
                       </div>
                     </li>
                   )
@@ -225,8 +250,8 @@ export function WelcomeView({
 
         {/* Privacy & Disclaimer strip */}
         <div className="border-t border-amber-200/80 bg-amber-50/70 px-6 py-3.5 sm:px-10">
-          <div className="flex flex-col gap-2 text-xs leading-relaxed text-amber-950 sm:flex-row sm:items-center sm:gap-3">
-            <ShieldAlert className="h-4 w-4 shrink-0 text-amber-700" />
+          <div className="flex flex-col gap-2 text-sm leading-relaxed text-amber-950 sm:flex-row sm:items-center sm:gap-3">
+            <ShieldAlert className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
             <p>
               <strong className="font-semibold">Independent Guide (Not a Government Agency):</strong>{' '}
               ClaimPath does not submit claims on your behalf and does not provide legal advice.{' '}
@@ -242,8 +267,8 @@ export function WelcomeView({
         <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-end">
           <div>
             <h2 className="text-lg font-bold text-navy-900">Try a realistic example first</h2>
-            <p className="text-sm text-slate-600">
-              Great for previewing how the rules engine adapts (or reviewing flows with a PA UC expert).
+            <p className="text-base text-slate-600">
+              See what a finished plan looks like before you answer any questions.
             </p>
           </div>
         </div>
@@ -257,17 +282,14 @@ export function WelcomeView({
               className="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-card transition hover:border-navy-300 hover:shadow-elevated"
             >
               <div>
-                <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 group-hover:bg-navy-50 group-hover:text-navy-700">
-                  {sample.badge}
-                </span>
-                <h3 className="mt-3 text-base font-bold text-navy-900">{sample.title}</h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                <h3 className="text-base font-bold text-navy-900">{sample.title}</h3>
+                <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
                   {sample.description}
                 </p>
               </div>
-              <div className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-navy-700 group-hover:gap-2 transition-all">
-                <span>Preview action plan</span>
-                <ArrowRight className="h-3.5 w-3.5" />
+              <div className="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-navy-700 underline-offset-4 group-hover:underline">
+                <span>See this plan</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </div>
             </button>
           ))}
@@ -278,24 +300,24 @@ export function WelcomeView({
       <section className="mt-10 rounded-2xl border border-slate-200 bg-white p-6 shadow-card">
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
           <div>
-            <h2 className="text-base font-bold text-navy-900">State Rules Coverage</h2>
-            <p className="mt-0.5 text-xs text-slate-600">
-              Built on a pluggable rules architecture so new states can be added as standalone data modules.
+            <h2 className="text-lg font-bold text-navy-900">States we cover</h2>
+            <p className="mt-0.5 text-sm text-slate-600">
+              Pennsylvania has the full guide. For the others, we cover the basics and link to the official site.
             </p>
           </div>
           <button
             type="button"
             onClick={onOpenRules}
-            className="text-xs font-semibold text-navy-700 underline-offset-4 hover:underline"
+            className="min-h-11 shrink-0 text-left text-base font-semibold text-navy-700 underline underline-offset-4"
           >
-            View architecture &amp; PA rulebook →
+            See each state’s rules
           </button>
         </div>
         <div className="mt-4 flex flex-wrap gap-2">
           {STATE_OPTIONS.filter((s) => s.code !== 'OTHER').map((state) => (
             <div
               key={state.code}
-              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium ${
+              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm font-medium ${
                 state.fullRules
                   ? 'border-teal-300 bg-teal-50 text-teal-900 font-semibold'
                   : 'border-slate-200 bg-slate-50 text-slate-600'
@@ -307,8 +329,8 @@ export function WelcomeView({
               <span>
                 {state.name} ({state.code})
               </span>
-              <span className="text-[10px] uppercase tracking-wide opacity-75">
-                {state.fullRules ? 'Full Rules' : 'Routing'}
+              <span className="text-sm font-normal">
+                {state.fullRules ? 'Full guide' : 'Basics'}
               </span>
             </div>
           ))}

@@ -1,4 +1,13 @@
-import { isDischargeReason, type ClaimIntake, type StateCode } from '../types/claim'
+import {
+  fillSkipped,
+  hasDecision,
+  isDischargeReason,
+  type AnsweredIntake,
+  type ClaimIntake,
+  type SeparationReason,
+  type StateCode,
+} from '../types/claim'
+import { dropBadDates } from './dateChecks'
 import {
   addDays,
   adjustForWeekend,
@@ -6,13 +15,18 @@ import {
   daysBetween,
   formatCompactDate,
   formatShortDate,
+  getClaimWeekStart,
   getNextSunday,
   parseLocalDate,
 } from './dateUtils'
 import type {
   ActionPlan,
+  DocumentRule,
+  DueDateSpec,
   EvaluationContext,
+  FilingInfo,
   PhonePrepKit,
+  PlanIntro,
   ResolvedAction,
   RoutingInfo,
   StateRulePack,
@@ -20,19 +34,62 @@ import type {
 } from './schema'
 import { getStateName, getStatePack } from './states/registry'
 
+/** Works out what we know about when the claim was filed. */
+function resolveFiling(intake: AnsweredIntake, today: Date): FilingInfo {
+  if (intake.claimStage === 'not_yet') return { status: 'not_filed', date: today }
+  const filed = parseLocalDate(intake.claimFiledDate)
+  if (!filed || daysBetween(today, filed) > 0) return { status: 'date_needed', date: null }
+  return { status: 'filed', date: filed }
+}
+
+function getResidenceName(code: StateCode): string {
+  return code === 'OTHER' ? 'your home state' : getStateName(code)
+}
+
+function getWorkStateName(code: StateCode): string {
+  return code === 'OTHER' ? 'your work state' : getStateName(code)
+}
+
+function workedFromHomeForOutOfStateCompany(intake: ClaimIntake): boolean {
+  return (
+    intake.workArrangement === 'remote_different_state' &&
+    intake.residenceState !== intake.primaryWorkState
+  )
+}
+
+/**
+ * The state a claim most likely belongs to. Unemployment coverage generally follows where
+ * the work is physically done (U.S. DOL, UIPL 20-04), so someone working from home is
+ * covered at home, not where the company is.
+ */
+export function getDefaultFilingState(intake: ClaimIntake): StateCode {
+  return workedFromHomeForOutOfStateCompany(intake)
+    ? intake.residenceState
+    : intake.primaryWorkState
+}
+
+const CHECK_WITH_PAYROLL =
+  'Not sure? Ask your employer’s payroll or HR which state they reported your unemployment insurance wages to. Don’t rely on Box 15 of your W-2: it shows state income tax, which can be a different state.'
+
 function evaluateRouting(
   intake: ClaimIntake,
   overrideState: StateCode | null,
 ): RoutingInfo {
-  const uniqueWorkStates = Array.from(
-    new Set([intake.primaryWorkState, ...intake.otherWorkStates].filter(Boolean)),
-  ) as StateCode[]
+  const { residenceState, primaryWorkState } = intake
+  const residenceName = getResidenceName(residenceState)
+
+  const workedFromHome = workedFromHomeForOutOfStateCompany(intake)
+  const defaultState = getDefaultFilingState(intake)
+
+  const uniqueWorkStates = Array.from(new Set([defaultState, ...intake.otherWorkStates]))
+  const filingStateOptions = Array.from(new Set([...uniqueWorkStates, primaryWorkState]))
 
   const isMultiWorkState = uniqueWorkStates.length > 1
-  const livesDifferentFromWork = intake.residenceState !== intake.primaryWorkState
-  const isInterstate = isMultiWorkState || livesDifferentFromWork
+  const isInterstate =
+    isMultiWorkState || residenceState !== defaultState || workedFromHome
 
-  const recommendedState: StateCode = overrideState ?? intake.primaryWorkState
+  const recommendedState: StateCode =
+    overrideState && filingStateOptions.includes(overrideState) ? overrideState : defaultState
   const recPack = getStatePack(recommendedState)
 
   let specialProgram: RoutingInfo['specialProgram'] = 'none'
@@ -41,17 +98,21 @@ function evaluateRouting(
   else if (intake.employmentType === 'self_employed_1099') specialProgram = 'self_employed_notice'
 
   const interstateNotes: string[] = []
-  let headline = `File in ${recPack.name} (${recPack.code})`
+  const recName = getWorkStateName(recommendedState)
+  let headline = `File in ${recName}`
   let explanation = ''
 
-  if (!isInterstate) {
-    explanation = `Because you live in ${getStateName(intake.residenceState)} and worked solely in ${getStateName(intake.primaryWorkState)}, file directly with ${recPack.agencyShortName}.`
+  if (!isInterstate && recommendedState === 'OTHER') {
+    headline = 'File with the state where you worked'
+    explanation = 'Use the official state finder to get to the right unemployment site.'
+  } else if (!isInterstate) {
+    explanation = `Because you live in ${residenceName} and worked solely in ${getWorkStateName(primaryWorkState)}, file directly with ${recPack.agencyShortName}.`
   } else if (isMultiWorkState) {
-    const names = uniqueWorkStates.map(getStateName).join(', ')
-    headline = `Multi-state wages detected — consider a Combined Wage Claim (start with ${recPack.name})`
-    explanation = `You reported working in multiple states over the last 18 months (${names}). Instead of filing separate claims, you can usually combine your base-year wages into ONE "paying state" claim.`
+    const names = uniqueWorkStates.map(getWorkStateName).join(', ')
+    headline = `You worked in more than one state. Start with ${recName}`
+    explanation = `You reported working in multiple states over the last 18 months (${names}). Instead of filing separate claims, you can usually combine your wages into ONE claim that one state pays.`
     interstateNotes.push(
-      `Usually you file in the state where you worked most recently (or where you expect the strongest benefit rate), then request a Combined Wage Claim (CWC) to pull in wages from: ${uniqueWorkStates
+      `Usually you file in the state where you worked most recently (or where you expect the highest weekly benefit), then request a Combined Wage Claim (CWC) to pull in wages from: ${uniqueWorkStates
         .filter((s) => s !== recommendedState)
         .map(getStateName)
         .join(', ')}.`,
@@ -59,29 +120,44 @@ function evaluateRouting(
     interstateNotes.push(
       'Do NOT open two competing regular unemployment claims for the same weeks in two different states.',
     )
+  } else if (workedFromHome) {
+    headline =
+      recommendedState === defaultState
+        ? `You’ll generally file in ${residenceName}, where you did the work`
+        : `You chose ${recName}, but remote workers generally file in ${residenceName}`
+    explanation = `You worked from home in ${residenceName} for a company in ${getWorkStateName(primaryWorkState)}. Unemployment coverage generally follows where you physically did the work, not where the company is.`
   } else {
-    headline = `Interstate commuter / remote claim — generally file in ${getStateName(intake.primaryWorkState)}`
-    explanation = `Unemployment insurance is usually paid by the state where your employer reported your W-2 wages (${getStateName(intake.primaryWorkState)}), not necessarily where you sleep (${getStateName(intake.residenceState)}).`
+    headline = `You’ll generally file in ${getWorkStateName(primaryWorkState)}, where you did the work`
+    explanation = `Unemployment is generally paid by the state where you physically did the work (${getWorkStateName(primaryWorkState)}), not where you live (${residenceName}).`
     interstateNotes.push(
-      `If you worked remotely from ${getStateName(intake.residenceState)}, check Box 15 on your W-2 to confirm which state your employer paid unemployment tax to!`,
+      `Did you actually do this job from home in ${residenceName}? Edit your info and choose "Remote from home (company in another state)", because your claim would usually belong with ${residenceName} instead.`,
     )
   }
 
+  if (workedFromHome) {
+    interstateNotes.push(
+      `If you also regularly worked on-site in ${getWorkStateName(primaryWorkState)}, the answer can change, so confirm before you file.`,
+    )
+  }
+  if (isInterstate || intake.workArrangement === 'remote_different_state') {
+    interstateNotes.push(CHECK_WITH_PAYROLL)
+  }
+
   let liableVsAgentNote: string | undefined
-  if (isInterstate) {
-    if (intake.residenceState === recommendedState && isMultiWorkState) {
+  if (residenceState === recommendedState) {
+    if (isMultiWorkState) {
       const otherNames = uniqueWorkStates
         .filter((s) => s !== recommendedState)
         .map(getStateName)
         .join(', ')
-      liableVsAgentNote = `Combined Wage Claim in Home State: You are filing in ${getStateName(recommendedState)}, which acts as the paying (Liable) state and can request wage transfers from ${otherNames}. You will register for job-search services locally in ${getStateName(recommendedState)}.`
-    } else if (intake.residenceState === 'PA' && recommendedState !== 'PA') {
-      liableVsAgentNote = `Liable State vs. Residence State: ${getStateName(recommendedState)} is likely your Liable State (pays your claim). However, because you live in Pennsylvania, you still register for job-search services locally with PA CareerLink® to stay connected to local jobs.`
-    } else if (recommendedState === 'PA' && intake.residenceState !== 'PA') {
-      liableVsAgentNote = `Out-of-state resident filing in PA: PA acts as your Liable State. You will typically register with your home state’s (${getStateName(intake.residenceState)}) official workforce/job-service agency instead of PA CareerLink®.`
-    } else {
-      liableVsAgentNote = `Liable State: the state paying your claim (${getStateName(recommendedState)}). Home State: where you live (${getStateName(intake.residenceState)}). Register with your home state's local workforce center if required.`
+      liableVsAgentNote = `You are filing in ${getStateName(recommendedState)}, where you live. It pays your claim and can ask ${otherNames} for the wages you earned there. You will register for job-search services locally in ${getStateName(recommendedState)}.`
     }
+  } else if (residenceState === 'PA') {
+    liableVsAgentNote = `${getStateName(recommendedState)} is likely the state that pays your claim. Letters may call it the “liable state.” Because you live in Pennsylvania, you will usually register for job-search services locally with PA CareerLink®. Confirm this with ${recPack.agencyShortName}.`
+  } else if (recommendedState === 'PA') {
+    liableVsAgentNote = `Pennsylvania pays your claim, even though you live in another state. Letters may call it the “liable state.” If you commute into Pennsylvania for work, PA requires you to register on PA CareerLink®. If the area where you’ll look for work is outside Pennsylvania, register with that state’s employment service instead. Either way, do it within 30 days of filing.`
+  } else {
+    liableVsAgentNote = `${getStateName(recommendedState)} pays your claim. Letters may call it the “liable state.” You live in ${residenceName}, so register with your home state’s local workforce center if required.`
   }
 
   if (specialProgram === 'ucfe') {
@@ -96,9 +172,11 @@ function evaluateRouting(
 
   return {
     recommendedState,
-    residenceState: intake.residenceState,
-    primaryWorkState: intake.primaryWorkState,
+    residenceState,
+    primaryWorkState,
     allWorkStates: uniqueWorkStates,
+    defaultState,
+    filingStateOptions,
     isInterstate,
     recommendCombinedWageClaim: isMultiWorkState,
     hasFullRulesForRecommended: recPack.coverage === 'full',
@@ -110,13 +188,114 @@ function evaluateRouting(
   }
 }
 
+/** What to say first, which depends on how far along the person is. */
+function buildIntro(
+  { intake, routing }: EvaluationContext,
+  statePack: StateRulePack,
+  appeal: ResolvedAction | undefined,
+): PlanIntro {
+  const { headline, explanation, interstateNotes } = routing
+  if (intake.claimStage === 'not_yet') return { headline, explanation, notes: interstateNotes }
+
+  const isUnlisted = statePack.code === 'OTHER'
+  const claim = isUnlisted ? 'unemployment claim' : `${statePack.name} claim`
+  const agency = isUnlisted ? 'your state’s unemployment office' : statePack.agencyShortName
+  const deadline = appeal?.computedDueDate
+  const hasPassed = (appeal?.dueInDays ?? 0) < 0
+  const notes = routing.isInterstate
+    ? [
+        `We’ve assumed your claim is with ${agency}. If it’s with another state, follow that state’s instructions.`,
+        explanation,
+        ...interstateNotes,
+      ]
+    : interstateNotes
+
+  switch (intake.claimStage) {
+    case 'reopen_or_additional':
+      return {
+        headline: `Reopen your ${claim} this week`,
+        explanation: `Sign in to your existing ${isUnlisted ? 'state' : agency} account instead of making a new one. If your benefit year has ended, you’ll need to file a new claim.`,
+        notes,
+      }
+    case 'initial_submitted':
+      return {
+        headline: `Your ${claim} is filed. Keep certifying while you wait`,
+        explanation:
+          'Certify on schedule even before you’re approved, because you usually won’t be paid for weeks you skip. Open every letter right away: some have strict deadlines.',
+        notes,
+      }
+    case 'got_determination':
+      if (!deadline) {
+        return {
+          headline: 'Disagree with your decision? Check your appeal deadline today',
+          explanation:
+            'It’s printed on your notice, and it can be only days away. If you agree with the decision, you don’t need to appeal.',
+          notes,
+        }
+      }
+      return hasPassed
+        ? {
+            headline: `Your appeal deadline was ${deadline}`,
+            explanation: `Missing it usually makes the decision final. If you disagree, contact ${agency} today and ask whether you still have options. If your notice prints a later deadline, follow the notice.`,
+            notes,
+          }
+        : {
+            headline: `Disagree with your decision? Appeal by ${deadline}`,
+            explanation:
+              'If you agree with it, you don’t need to appeal. Either way, keep certifying on schedule while your claim is open.',
+            notes,
+          }
+    case 'appealing': {
+      const status = !deadline
+        ? 'Check the deadline printed on your notice.'
+        : hasPassed
+          ? `The deadline was ${deadline}. If you haven’t sent your appeal, contact ${agency} today.`
+          : `Your appeal has to be in by ${deadline}.`
+      return {
+        headline: 'Keep your appeal on track',
+        explanation: `${status} Once it’s sent, check that step off, get ready for your hearing, and keep certifying while you wait.`,
+        notes,
+      }
+    }
+  }
+}
+
+/** Null when we haven't verified how the state schedules certifications. */
+function resolveNextCertification(
+  { intake, today, filing }: EvaluationContext,
+  statePack: StateRulePack,
+): { date: Date; isFirst: boolean } | null {
+  if (!statePack.firstCertification) return null
+  if (filing.date && intake.claimStage !== 'reopen_or_additional') {
+    const first = addDays(getNextSunday(filing.date), 7)
+    if (daysBetween(today, first) >= 0) return { date: first, isFirst: true }
+  }
+  return { date: today.getDay() === 0 ? addDays(today, 0) : getNextSunday(today), isFirst: false }
+}
+
+function resolveAppealDeadline(
+  determinationDate: Date,
+  appealDays: number,
+  statePack: StateRulePack,
+): { date: Date; adjusted: boolean } {
+  const raw = addDays(determinationDate, appealDays)
+  return statePack.appealRollsToBusinessDay
+    ? adjustForWeekend(raw)
+    : { date: raw, adjusted: false }
+}
+
+function describeDaysUntil(days: number): string {
+  if (days === 0) return 'Today'
+  return days === 1 ? 'Tomorrow' : `In ${days} days`
+}
+
+const ADD_FILING_DATE = 'Add your filing date in Step 4'
+
 function buildTimeline(
   ctx: EvaluationContext,
   statePack: StateRulePack,
 ): TimelineMilestone[] {
-  const { intake, today } = ctx
-  const milestones: TimelineMilestone[] = []
-
+  const { intake, today, filing } = ctx
   const datedEntries: Array<{ ms: TimelineMilestone; sortKey: number }> = []
 
   const lastDay = parseLocalDate(intake.lastDayWorked)
@@ -146,7 +325,7 @@ function buildTimeline(
         title: `File Initial Claim (${statePack.agencyShortName})`,
         dateLabel: formatCompactDate(today),
         relativeLabel: 'Recommended now',
-        detail: `Apply on ${statePack.portalName} right away so your benefit year begins this Sunday–Saturday claim week.`,
+        detail: `Apply on ${statePack.portalName} right away so your benefit year begins this claim week.`,
         status: 'now',
         anchorKind: 'today',
       },
@@ -159,113 +338,204 @@ function buildTimeline(
         title: `Reopen / File Additional Claim (${statePack.agencyShortName})`,
         dateLabel: formatCompactDate(today),
         relativeLabel: 'Do this week',
-        detail: `Sign in to your existing ${statePack.portalName} account this week so your reopened claim covers this Sunday–Saturday week (check your Benefit Year Ending date first).`,
+        detail: `Sign in to your existing ${statePack.portalName} account this week so your reopened claim covers this week (check your Benefit Year Ending date first).`,
         status: 'now',
         anchorKind: 'today',
       },
     })
-  }
-
-  const nextSun = getNextSunday(today)
-  const needsWaitingWeek = statePack.waitingWeek && intake.claimStage !== 'reopen_or_additional'
-  datedEntries.push({
-    sortKey: nextSun.getTime(),
-    ms: {
-      id: 'ms-first-cert',
-      title: needsWaitingWeek
-        ? 'First Weekly Certification (Unpaid Waiting Week)'
-        : 'First Weekly Certification',
-      dateLabel: formatCompactDate(nextSun),
-      relativeLabel: `In ${daysBetween(today, nextSun)} days`,
-      detail: needsWaitingWeek
-        ? 'File even though week 1 is an unpaid waiting week — it clears the clock for paid weeks.'
-        : `Submit your ${statePack.certificationCadence} certification online or by automated phone once reopened.`,
-      status: 'upcoming',
-      anchorKind: 'derived',
-    },
-  })
-
-  const workSearchDate = addDays(today, 14)
-  datedEntries.push({
-    sortKey: workSearchDate.getTime(),
-    ms: {
-      id: 'ms-work-search',
-      title: 'Weekly Work Search Rule Begins (Week 3)',
-      dateLabel: formatCompactDate(workSearchDate),
-      relativeLabel: 'In 2 weeks',
-      detail: intake.expectingWrittenRecall
-        ? 'Check your portal to confirm whether your written recall date waives work searches.'
-        : statePack.workSearchSummary ?? 'Follow your state’s required weekly job-search log rules.',
-      status: 'ongoing',
-      anchorKind: 'derived',
-    },
-  })
-
-  if (statePack.workforceRegistrationDays && !intake.expectingWrittenRecall) {
-    const rawRegDue = addDays(today, statePack.workforceRegistrationDays)
-    const { date: regDue, adjusted } = adjustForWeekend(rawRegDue)
+  } else {
     datedEntries.push({
-      sortKey: regDue.getTime(),
+      sortKey: (filing.date ?? today).getTime(),
       ms: {
-        id: 'ms-careerlink',
-        title: `${statePack.workforcePortalName ?? 'Workforce Portal'} Registration Deadline`,
-        dateLabel: formatCompactDate(regDue),
-        relativeLabel: `${statePack.workforceRegistrationDays} days from filing${adjusted ? ' (next biz day)' : ''}`,
-        detail: `Complete your full profile + resume registration on ${statePack.workforcePortalName ?? 'the state workforce portal'} to avoid benefit disqualification past day ${statePack.workforceRegistrationDays}.`,
-        status: 'deadline',
+        id: 'ms-filed',
+        title: `Initial Claim Filed (${statePack.agencyShortName})`,
+        dateLabel: filing.date ? formatCompactDate(filing.date) : 'Date needed',
+        relativeLabel: filing.date ? 'Filed' : ADD_FILING_DATE,
+        detail: filing.date
+          ? 'Your registration deadline, work-search start, and base year are counted from this date.'
+          : 'Your registration deadline, work-search start, and base year all depend on when you filed. The date is on your confirmation page or email.',
+        status: 'now',
         anchorKind: 'derived',
       },
     })
   }
 
-  const detDate = parseLocalDate(intake.determinationDate)
-  if (detDate && statePack.appealDays) {
-    const rawAppeal = addDays(detDate, statePack.appealDays)
-    const { date: appealDue, adjusted } = adjustForWeekend(rawAppeal)
-    const daysLeft = daysBetween(today, appealDue)
+  const certification = resolveNextCertification(ctx, statePack)
+  const needsWaitingWeek = statePack.waitingWeek && intake.claimStage !== 'reopen_or_additional'
+  if (certification) {
     datedEntries.push({
-      sortKey: appealDue.getTime(),
+      sortKey: certification.date.getTime(),
       ms: {
-        id: 'ms-appeal-deadline',
-        title: `${statePack.appealDays}-Day Appeal Deadline`,
-        dateLabel: formatCompactDate(appealDue),
-        relativeLabel:
-          daysLeft < 0
-            ? `${Math.abs(daysLeft)} days past deadline!`
-            : daysLeft === 0
-              ? 'Due TODAY'
-              : `${daysLeft} days remaining${adjusted ? ' (weekend adjusted)' : ''}`,
-        detail: `Based on Determination Date ${formatCompactDate(detDate)}. Appeals must be filed or postmarked by this date${adjusted ? ' (extended to next business day)' : ''}.`,
-        status: daysLeft < 0 ? 'overdue' : 'deadline',
-        anchorKind: 'determination',
+        id: 'ms-first-cert',
+        title: !certification.isFirst
+          ? 'Next Weekly Certification'
+          : needsWaitingWeek
+            ? 'First Weekly Certification (Unpaid Waiting Week)'
+            : 'First Weekly Certification',
+        dateLabel: formatCompactDate(certification.date),
+        relativeLabel: describeDaysUntil(daysBetween(today, certification.date)),
+        detail: certification.isFirst
+          ? `Typically the second Sunday after you file. Your confirmation shows your exact date, so go by that.${needsWaitingWeek ? ' File even though week 1 is an unpaid waiting week — it clears the clock for paid weeks.' : ''}`
+          : `Submit your ${statePack.certificationCadence} certification online or by automated phone. If you have missed any weeks, contact ${statePack.agencyShortName} right away.`,
+        status: 'upcoming',
+        anchorKind: 'derived',
       },
     })
-  } else if (statePack.appealDays && intake.claimStage === 'got_determination') {
+  } else {
     datedEntries.push({
-      sortKey: addDays(today, 21).getTime(),
+      sortKey: addDays(today, 7).getTime(),
       ms: {
-        id: 'ms-appeal-generic',
-        title: `Appeal Window (${statePack.appealDays} Calendar Days)`,
-        dateLabel: 'Check Determination Notice',
-        relativeLabel: 'Enter date in Step 4 to calculate',
-        detail: `Add ${statePack.appealDays} calendar days to the Determination Date printed on your notice.`,
-        status: 'deadline',
-        anchorKind: 'determination',
+        id: 'ms-first-cert',
+        title: 'Next Benefit Certification',
+        dateLabel: 'See your confirmation',
+        relativeLabel: `Set by ${statePack.agencyShortName}`,
+        detail: `Use the certification date ${statePack.agencyShortName} gave you when you filed, or check ${statePack.portalName}.`,
+        status: 'upcoming',
+        anchorKind: 'derived',
       },
     })
   }
 
-  datedEntries.sort((a, b) => a.sortKey - b.sortKey)
-  for (const entry of datedEntries) {
-    milestones.push(entry.ms)
+  if (statePack.workSearchStartWeek) {
+    const start = filing.date
+      ? addDays(getClaimWeekStart(filing.date), (statePack.workSearchStartWeek - 1) * 7)
+      : null
+    const daysUntil = start ? daysBetween(today, start) : 0
+    datedEntries.push({
+      sortKey: (start ?? addDays(today, 14)).getTime(),
+      ms: {
+        id: 'ms-work-search',
+        title: `Weekly Work Search Rule Begins (Week ${statePack.workSearchStartWeek})`,
+        dateLabel: start
+          ? formatCompactDate(start)
+          : `Week ${statePack.workSearchStartWeek} of your claim`,
+        relativeLabel: !start
+          ? ADD_FILING_DATE
+          : daysUntil > 0
+            ? describeDaysUntil(daysUntil)
+            : 'In effect now',
+        detail: intake.expectingWrittenRecall
+          ? 'Check your portal to confirm whether your written recall date waives work searches.'
+          : statePack.workSearchSummary ?? 'Follow your state’s required weekly job-search log rules.',
+        status: 'ongoing',
+        anchorKind: 'derived',
+      },
+    })
   }
+
+  if (
+    statePack.workforceRegistrationDays &&
+    !intake.expectingWrittenRecall &&
+    intake.claimStage !== 'appealing'
+  ) {
+    const days = statePack.workforceRegistrationDays
+    const portal = statePack.workforcePortalName ?? 'Workforce Portal'
+    const actionId = statePack.timelineActionIds?.registration
+
+    if (intake.claimStage === 'reopen_or_additional') {
+      datedEntries.push({
+        sortKey: addDays(today, 7).getTime(),
+        ms: {
+          id: 'ms-careerlink',
+          actionId,
+          title: `${portal} Registration`,
+          dateLabel: 'Check your account',
+          relativeLabel: 'Confirm it’s still active',
+          detail: `If you registered when you first filed, confirm your ${portal} registration is still active. If you never registered, do it now.`,
+          status: 'ongoing',
+          anchorKind: 'derived',
+        },
+      })
+    } else {
+      const due = filing.date ? addDays(filing.date, days) : null
+      const daysLeft = due ? daysBetween(today, due) : 0
+      datedEntries.push({
+        sortKey: (due ?? today).getTime(),
+        ms: {
+          id: 'ms-careerlink',
+          actionId,
+          title: `${portal} Registration Deadline`,
+          dateLabel: due ? formatCompactDate(due) : `${days} days after you filed`,
+          relativeLabel: !due
+            ? ADD_FILING_DATE
+            : daysLeft < 0
+              ? `${Math.abs(daysLeft)} days past deadline!`
+              : daysLeft === 0
+                ? 'Due TODAY'
+                : filing.status === 'filed'
+                  ? `${daysLeft} days remaining`
+                  : `${days} days from filing`,
+          detail:
+            due && daysLeft < 0
+              ? `Your ${days}-day window has passed. If you haven’t registered on ${portal}, do it today, because you can lose benefits for weeks past day ${days} until you do.`
+              : `Complete your full profile + resume registration on ${portal} to avoid benefit disqualification past day ${days}.`,
+          status: due && daysLeft < 0 ? 'overdue' : 'deadline',
+          anchorKind: 'derived',
+        },
+      })
+    }
+  }
+
+  if (hasDecision(intake.claimStage)) {
+    const detDate = parseLocalDate(intake.determinationDate)
+    const actionId = statePack.timelineActionIds?.appeal
+    if (detDate && statePack.appealDays) {
+      const { date: appealDue, adjusted } = resolveAppealDeadline(
+        detDate,
+        statePack.appealDays,
+        statePack,
+      )
+      const daysLeft = daysBetween(today, appealDue)
+      datedEntries.push({
+        sortKey: appealDue.getTime(),
+        ms: {
+          id: 'ms-appeal-deadline',
+          actionId,
+          title: `${statePack.appealDays}-Day Appeal Deadline`,
+          dateLabel: formatCompactDate(appealDue),
+          relativeLabel:
+            daysLeft < 0
+              ? `${Math.abs(daysLeft)} days past deadline!`
+              : daysLeft === 0
+                ? 'Due TODAY'
+                : `${daysLeft} days remaining${adjusted ? ' (weekend adjusted)' : ''}`,
+          detail: `Based on Determination Date ${formatCompactDate(detDate)}. Appeals must be filed by this date${adjusted ? ' (extended to next business day)' : ''}. If your notice prints a different deadline, follow the notice.`,
+          status: daysLeft < 0 ? 'overdue' : 'deadline',
+          anchorKind: 'determination',
+        },
+      })
+    } else {
+      datedEntries.push({
+        sortKey: today.getTime(),
+        ms: {
+          id: 'ms-appeal-generic',
+          actionId,
+          title: statePack.appealDays
+            ? `Appeal Window (${statePack.appealDays} Calendar Days)`
+            : `${statePack.name} Appeal Deadline`,
+          dateLabel: 'Check your notice today',
+          relativeLabel: statePack.appealDays
+            ? 'Enter date in Step 4 to calculate'
+            : 'Printed on your notice',
+          detail: statePack.appealDays
+            ? `Add ${statePack.appealDays} calendar days to the Determination Date printed on your notice.`
+            : 'We don’t have a verified appeal window for this state. Use the deadline printed on your determination notice, and act quickly: some states allow as few as 8 days.',
+          status: 'deadline',
+          anchorKind: 'determination',
+        },
+      })
+    }
+  }
+
+  datedEntries.sort((a, b) => a.sortKey - b.sortKey)
+  const milestones = datedEntries.map((entry) => entry.ms)
 
   milestones.push({
     id: 'ms-ongoing-cert',
     title: `Ongoing ${statePack.certificationCadence === 'biweekly' ? 'Biweekly' : 'Weekly'} Certifications`,
-    dateLabel: 'Every Sunday–Monday',
+    dateLabel: statePack.firstCertification ? 'Every Sunday–Monday' : 'On your state’s schedule',
     relativeLabel: 'Recurring',
-    detail: 'Keep certifying every week while waiting for review, severance clearance, or an appeal hearing.',
+    detail: 'Keep certifying while waiting for review, severance clearance, or an appeal hearing.',
     status: 'ongoing',
     anchorKind: 'derived',
   })
@@ -273,11 +543,21 @@ function buildTimeline(
   return milestones
 }
 
+/** The person's job dates in words, using whichever ones they gave us. */
+function describeJobDates(startDate: Date | null, lastDay: Date | null): string {
+  if (startDate && lastDay) return `${formatCompactDate(startDate)} to ${formatCompactDate(lastDay)}`
+  if (lastDay) return `last day ${formatCompactDate(lastDay)}, have your start date ready`
+  if (startDate) return `started ${formatCompactDate(startDate)}, have your last day ready`
+  return 'have both dates ready'
+}
+
 function buildPhoneKit(
   ctx: EvaluationContext,
   statePack: StateRulePack,
 ): PhonePrepKit {
-  const { intake, routing, baseYear } = ctx
+  const { intake, routing, filing, baseYear } = ctx
+  const startDate = parseLocalDate(intake.startDate)
+  const lastDay = parseLocalDate(intake.lastDayWorked)
   const summaryLines: Array<{ label: string; value: string }> = [
     { label: 'Filing State', value: `${statePack.name} (${statePack.code})` },
     { label: 'Residence State', value: getStateName(intake.residenceState) },
@@ -285,18 +565,44 @@ function buildPhoneKit(
       label: 'All Work States (18 mos)',
       value: routing.allWorkStates.map(getStateName).join(', '),
     },
-    { label: 'Computed Base Year', value: baseYear.quarterLabel },
+    {
+      label: 'Estimated Base Year',
+      value:
+        filing.status === 'date_needed'
+          ? 'Add your filing date to calculate'
+          : baseYear.quarterLabel,
+    },
   ]
 
+  if (intake.residenceState === 'PA' && intake.county.trim()) {
+    summaryLines.push({ label: 'County', value: intake.county.trim() })
+  }
+  if (intake.preferredLanguage !== 'en') {
+    summaryLines.push({
+      label: 'Language Help',
+      value: intake.preferredLanguage === 'es' ? 'Spanish (Español)' : 'Interpreter needed',
+    })
+  }
   if (intake.companyName.trim()) {
     summaryLines.push({ label: 'Most Recent Employer', value: intake.companyName.trim() })
+  }
+  if (intake.companyLocation.trim()) {
+    summaryLines.push({ label: 'Employer Location', value: intake.companyLocation.trim() })
+  }
+  if (intake.multipleEmployersLast18Months) {
+    summaryLines.push({
+      label: 'Employers (18 mos)',
+      value: 'More than one. List every one on your claim.',
+    })
   }
   if (intake.jobTitle.trim()) {
     summaryLines.push({ label: 'Job Title', value: intake.jobTitle.trim() })
   }
-  if (intake.lastDayWorked) {
-    const ld = parseLocalDate(intake.lastDayWorked)
-    if (ld) summaryLines.push({ label: 'Last Day Worked', value: formatShortDate(ld) })
+  if (startDate) {
+    summaryLines.push({ label: 'Start Date', value: formatShortDate(startDate) })
+  }
+  if (lastDay) {
+    summaryLines.push({ label: 'Last Day Worked', value: formatShortDate(lastDay) })
   }
   summaryLines.push({
     label: 'Reason for Separation',
@@ -319,7 +625,7 @@ function buildPhoneKit(
           ? targetDate
             ? `Yes — target date ${formatCompactDate(targetDate)}`
             : 'Yes — request needed'
-          : 'Unsure — ask PA UC',
+          : `Unsure — ask ${statePack.agencyShortName}`,
     })
   }
   if (intake.overpaymentStatus !== 'none') {
@@ -341,23 +647,43 @@ function buildPhoneKit(
       over_threshold: 'Yes — over PA threshold',
       unsure: 'Yes — unsure of impact',
     }
-    summaryLines.push({ label: 'Severance Status', value: sevLabels[intake.receivingSeverance] })
+    const paidAs: Record<ClaimIntake['severanceFormat'], string> = {
+      na: '',
+      lump_sum: ' (one lump sum)',
+      continued_payroll: ' (regular payroll checks)',
+    }
+    const status = statePack.getSeveranceThreshold
+      ? sevLabels[intake.receivingSeverance]
+      : `Yes — ask ${statePack.agencyShortName} how it affects benefits`
+    summaryLines.push({
+      label: 'Severance Status',
+      value: `${status}${paidAs[intake.severanceFormat]}`,
+    })
+  }
+  const otherPayments = [
+    intake.receivingPtoPayout && 'Vacation / PTO payout',
+    intake.receivingPension && 'Pension / retirement',
+    intake.receivingWorkersComp && 'Workers’ Compensation',
+  ].filter(Boolean)
+  if (otherPayments.length > 0) {
+    summaryLines.push({ label: 'Other Payments to Report', value: otherPayments.join(', ') })
   }
 
   const scriptPoints: string[] = [
     `"Hi, I’m calling about my unemployment claim. I have my name, confirmation number, and W-2 details ready."`,
-    `Be ready to confirm your mailing address, phone number, and last employer’s exact dates (${intake.lastDayWorked || 'have date ready'}).`,
+    `Be ready to confirm your mailing address, phone number, and last employer’s exact dates (${describeJobDates(startDate, lastDay)}).`,
   ]
+  if (intake.preferredLanguage === 'es') {
+    scriptPoints.unshift(
+      '"Necesito un intérprete de español, por favor." (I need a Spanish interpreter, please.)',
+    )
+  } else if (intake.preferredLanguage === 'other') {
+    scriptPoints.unshift('Ask for an interpreter first: "I need an interpreter. I speak [language]."')
+  }
   if (routing.recommendCombinedWageClaim) {
     scriptPoints.push(
       `"I worked in ${routing.allWorkStates.map(getStateName).join(' and ')} during the last 18 months. Should I request a Combined Wage Claim (CWC) to transfer my out-of-state wages?"`,
     )
-  }
-  if (intake.claimStage === 'reopen_or_additional') {
-    summaryLines.push({
-      label: 'Filing Status',
-      value: 'Reopen existing claim / file additional claim',
-    })
   }
   if (intake.needsBackdate === 'yes') {
     const bdDate = intake.backdateTargetDate ? intake.backdateTargetDate : '[earlier date]'
@@ -401,6 +727,8 @@ function buildPhoneKit(
         ? { label: statePack.automatedPhoneLabel, number: statePack.automatedPhone }
         : undefined,
     virtualAssistant: statePack.virtualAssistantPhone,
+    spanishCertificationPhone:
+      intake.preferredLanguage === 'es' ? statePack.spanishCertificationPhone : undefined,
     summaryLines,
     scriptPoints,
     questionsToAsk,
@@ -409,8 +737,8 @@ function buildPhoneKit(
   }
 }
 
-export function formatSeparationLabel(reason: ClaimIntake['separationReason']): string {
-  const labels: Record<ClaimIntake['separationReason'], string> = {
+export function formatSeparationLabel(reason: SeparationReason): string {
+  const labels: Record<SeparationReason, string> = {
     layoff: 'Laid off / lack of work',
     reduced_hours: 'Hours significantly reduced',
     contract_ended: 'Temp / seasonal / contract ended',
@@ -438,58 +766,102 @@ const PRIORITY_RANK: Record<ResolvedAction['priority'], number> = {
   conditional: 3,
 }
 
+/** Within the same priority, the soonest date comes first and undated steps come last. */
+function bySoonest(a: ResolvedAction, b: ResolvedAction): number {
+  const byPriority = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority]
+  if (byPriority !== 0) return byPriority
+  // A deadline we can't work out could be today, so it goes ahead of the dates we know.
+  const days = (action: ResolvedAction) =>
+    action.deadlineOnNotice ? -Infinity : (action.dueInDays ?? Infinity)
+  return days(a) === days(b) ? 0 : days(a) - days(b)
+}
+
+const REQUIREMENT_RANK: Record<DocumentRule['requirement'], number> = {
+  essential: 0,
+  if_applicable: 1,
+  helpful: 2,
+}
+
+/** Turns a rule's due-date spec into a date and label, or null if we can't know it yet. */
+function resolveDueDate(
+  spec: DueDateSpec,
+  ctx: EvaluationContext,
+  statePack: StateRulePack,
+): { date: Date; daysLeft: number } | null {
+  const { intake, today, filing } = ctx
+  let date: Date | null = null
+
+  switch (spec.from) {
+    case 'lastDayWorked': {
+      const lastDay = parseLocalDate(intake.lastDayWorked)
+      date = lastDay && addDays(lastDay, spec.offsetDays)
+      break
+    }
+    case 'thisClaimWeek': {
+      const target = addDays(today, spec.offsetDays)
+      const saturday = addDays(getClaimWeekStart(today), 6)
+      date = target > saturday ? saturday : target
+      break
+    }
+    case 'claimFiled':
+      // A reopened claim's filing date is from months ago, so counting from it would mislead.
+      if (filing.date && intake.claimStage !== 'reopen_or_additional') {
+        date = addDays(filing.date, spec.offsetDays)
+      }
+      break
+    case 'nextCertification':
+      date = resolveNextCertification(ctx, statePack)?.date ?? null
+      break
+    case 'determinationDate': {
+      const determined = parseLocalDate(intake.determinationDate)
+      if (determined) {
+        date = resolveAppealDeadline(determined, spec.offsetDays, statePack).date
+      }
+      break
+    }
+  }
+  return date && { date, daysLeft: daysBetween(today, date) }
+}
+
 export function evaluateClaimPlan(
-  intake: ClaimIntake,
+  answers: AnsweredIntake,
   overrideState: StateCode | null = null,
   today: Date = new Date(),
 ): ActionPlan {
+  const intake = dropBadDates(fillSkipped(answers), today)
   const routing = evaluateRouting(intake, overrideState)
   const statePack = getStatePack(routing.recommendedState)
-  const baseYear = computeStandardBaseYear(today)
+  const filing = resolveFiling(intake, today)
+  const baseYear = computeStandardBaseYear(filing.date ?? today)
   const anchorDate = parseLocalDate(intake.lastDayWorked) ?? today
 
   const ctx: EvaluationContext = {
     intake,
     today,
+    filing,
     anchorDate,
     routing,
     baseYear,
   }
 
+  const appealActionId = statePack.timelineActionIds?.appeal
   const actions: ResolvedAction[] = statePack.actionRules
     .filter((rule) => rule.appliesWhen(ctx))
     .map((rule) => {
-      let computedDueDate: string | null = null
-      let computedDueLabel: string | null = null
-      let isUrgentDate = false
-
-      if (rule.dueDate) {
-        const sourceDate =
-          rule.dueDate.from === 'lastDayWorked'
-            ? parseLocalDate(intake.lastDayWorked)
-            : rule.dueDate.from === 'determinationDate'
-              ? parseLocalDate(intake.determinationDate)
-              : today
-
-        if (sourceDate) {
-          const rawTarget = addDays(sourceDate, rule.dueDate.offsetDays)
-          const { date: target, adjusted } = adjustForWeekend(rawTarget)
-          computedDueDate = formatCompactDate(target)
-          const daysLeft = daysBetween(today, target)
-          isUrgentDate = daysLeft <= 7
-          computedDueLabel = `${rule.dueDate.label}: ${computedDueDate}${adjusted ? ' (next biz day)' : ''}`
-        }
-      }
-
+      const due = rule.dueDate ? resolveDueDate(rule.dueDate, ctx, statePack) : null
+      const deadlineOnNotice = !due && rule.id === appealActionId
       const { appliesWhen: _applies, dueDate: _due, ...rest } = rule
       return {
         ...rest,
-        computedDueDate,
-        computedDueLabel,
-        isUrgentDate,
+        computedDueDate: due ? formatCompactDate(due.date) : null,
+        dueInDays: due?.daysLeft ?? null,
+        dueName: rule.dueDate?.label ?? null,
+        isDeadline: Boolean(rule.dueDate?.isDeadline),
+        recurs: rule.dueDate?.from === 'nextCertification',
+        deadlineOnNotice,
       }
     })
-    .sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority])
+    .sort(bySoonest)
 
   const eligibilityFlags = statePack.eligibilityFlags
     .filter((flag) => flag.appliesWhen(ctx))
@@ -498,13 +870,17 @@ export function evaluateClaimPlan(
   const documents = statePack.documentRules
     .filter((doc) => doc.appliesWhen(ctx))
     .map(({ appliesWhen: _a, ...rest }) => rest)
+    .sort((a, b) => REQUIREMENT_RANK[a.requirement] - REQUIREMENT_RANK[b.requirement])
 
   const timeline = buildTimeline(ctx, statePack)
   const phoneKit = buildPhoneKit(ctx, statePack)
+  const appeal = actions.find((action) => action.id === appealActionId)
 
   return {
     statePack,
+    intro: buildIntro(ctx, statePack, appeal),
     routing,
+    filing,
     baseYear,
     actions,
     eligibilityFlags,
