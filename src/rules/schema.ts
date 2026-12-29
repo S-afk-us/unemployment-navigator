@@ -70,6 +70,15 @@ export interface DueDateSpec {
   isDeadline?: boolean
 }
 
+export interface SourceCitation {
+  label: string
+  url: string
+  /** YYYY-MM when this official source was last verified. */
+  verifiedDate: string
+  /** Optional topic grouping on the State Rules page. */
+  topic?: string
+}
+
 export interface ActionRule {
   id: string
   category: ActionCategory
@@ -91,6 +100,7 @@ export interface ActionRule {
   formCode?: string
   substeps?: string[]
   phoneScript?: string[]
+  source?: SourceCitation
   appliesWhen: (ctx: EvaluationContext) => boolean
 }
 
@@ -100,6 +110,7 @@ export interface EligibilityFlagRule {
   title: string
   detail: string
   tip: string
+  source?: SourceCitation
   appliesWhen: (ctx: EvaluationContext) => boolean
 }
 
@@ -148,6 +159,8 @@ export interface StateRulePack {
   severanceSummary?: string
   baseYearRuleSummary?: string
   lastVerifiedDate: string
+  /** Authoritative public sources (.gov agencies, official handbooks, statutes). */
+  sources: SourceCitation[]
   /** Official words that are used, or defined, differently in this state. */
   terms?: GlossaryTerm[]
   actionRules: ActionRule[]

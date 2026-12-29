@@ -1,5 +1,62 @@
 import { hasDecision, isDischargeReason } from '../../types/claim'
-import type { EvaluationContext, SeveranceThreshold, StateRulePack } from '../schema'
+import type { EvaluationContext, SeveranceThreshold, SourceCitation, StateRulePack } from '../schema'
+
+const PA_SOURCES = {
+  contact: {
+    label: 'PA L&I — Contact Unemployment Compensation',
+    url: 'https://www.pa.gov/agencies/dli/contact-the-pennsylvania-department-of-labor---industry/contact-unemployment-compensation.html',
+    verifiedDate: '2026-12',
+    topic: 'Contact & phone lines',
+  },
+  apply: {
+    label: 'PA.gov — Apply for Unemployment Compensation Benefits',
+    url: 'https://www.pa.gov/services/dli/apply-for-unemployment-compensation-benefits.html',
+    verifiedDate: '2026-12',
+    topic: 'Filing & language services',
+  },
+  weeklyCert: {
+    label: 'PA.gov — File a Weekly UC Certification',
+    url: 'https://www.pa.gov/services/dli/file-a-weekly-unemployment-compensation-certification.html',
+    verifiedDate: '2026-12',
+    topic: 'Weekly certifications',
+  },
+  severance: {
+    label: 'PA L&I — Severance & Pension Pay Deductions FAQs',
+    url: 'https://www.pa.gov/agencies/dli/resources/for-claimants-workers/benefits-information/using-the-uc-system/claimant-faqs/severance-pension-pay-deductions-faqs.html',
+    verifiedDate: '2026-12',
+    topic: 'Severance & pension rules',
+  },
+  overview: {
+    label: 'PA L&I — Unemployment Compensation Programs & Handbook',
+    url: 'https://www.pa.gov/agencies/dli/programs-services/unemployment',
+    verifiedDate: '2026-12',
+    topic: 'Eligibility, appeals & overpayments',
+  },
+  vacation: {
+    label: 'PA L&I — UC Benefits & Vacation/PTO Rules',
+    url: 'https://www.pa.gov/agencies/dli/programs-services/unemployment/for-employers/uc-benefits',
+    verifiedDate: '2026-12',
+    topic: 'Vacation / PTO payouts',
+  },
+  creditWeeks: {
+    label: 'PA UC — Credit Weeks Definition',
+    url: 'https://uc.pa.gov/faq/Employer/Pages/Credit-Weeks.aspx',
+    verifiedDate: '2026-12',
+    topic: 'Base year & credit weeks',
+  },
+  careerLink: {
+    label: 'PA CareerLink® — Official Workforce Portal',
+    url: 'https://www.pacareerlink.pa.gov',
+    verifiedDate: '2026-12',
+    topic: 'Work-search & 30-day registration',
+  },
+  dolLocalization: {
+    label: 'U.S. Dept. of Labor — UIPL 20-04 (Where to File)',
+    url: 'https://www.dol.gov/agencies/eta/advisories/unemployment-insurance-program-letter-no-20-04',
+    verifiedDate: '2026-12',
+    topic: 'Interstate & remote-work rules',
+  },
+} satisfies Record<string, SourceCitation>
 
 // Contact numbers. Source, checked 2026-12-28:
 // https://www.pa.gov/agencies/dli/contact-the-pennsylvania-department-of-labor---industry/contact-unemployment-compensation.html
@@ -72,6 +129,7 @@ export const PA_RULE_PACK: StateRulePack = {
   baseYearRuleSummary:
     'First 4 of the last 5 completed calendar quarters before filing. You generally need at least 18 credit weeks and qualifying base-year wages.',
   lastVerifiedDate: '2026-12',
+  sources: Object.values(PA_SOURCES),
   terms: [
     {
       // https://uc.pa.gov/faq/Employer/Pages/Credit-Weeks.aspx
@@ -118,6 +176,7 @@ export const PA_RULE_PACK: StateRulePack = {
         label: 'Open PA UC Benefits Portal (benefits.uc.pa.gov)',
         url: 'https://benefits.uc.pa.gov',
       },
+      source: PA_SOURCES.apply,
       substeps: [
         'Create or sign in with your PA Keystone ID login on benefits.uc.pa.gov (use an email you check every day).',
         'Have your Social Security Number, driver’s license/state ID, last 18 months of employer names/addresses/dates, and bank routing + account numbers ready to enter on the official state site ONLY.',
@@ -170,6 +229,7 @@ export const PA_RULE_PACK: StateRulePack = {
         label: 'Go to PA CareerLink® (pacareerlink.pa.gov)',
         url: 'https://www.pacareerlink.pa.gov',
       },
+      source: PA_SOURCES.careerLink,
       substeps: [
         'Live outside PA? If you commute into Pennsylvania for work, register here. If the area where you’ll look for work is outside Pennsylvania, register with that state’s employment service instead, within the same 30 days.',
         'Create an account on pacareerlink.pa.gov using the same legal name and email linked to your UC claim.',
@@ -300,6 +360,7 @@ export const PA_RULE_PACK: StateRulePack = {
       whyItMatters:
         'PA only deducts severance exceeding 40% of the statewide average annual wage, and you must report it accurately on your initial application so PA can calculate whether any weeks are delayed.',
       timingLabel: 'Before submitting claim',
+      source: PA_SOURCES.severance,
       substeps: [
         'Locate the gross total severance figure (before taxes).',
         'Check whether any portion is labeled separately as unused PTO/vacation pay vs. severance.',
@@ -343,6 +404,7 @@ export const PA_RULE_PACK: StateRulePack = {
         number: HELPLINE,
         hours: `Mon–Fri, 8:00 AM – 4:00 PM ET (Virtual Asst: ${VIRTUAL_ASSISTANT})`,
       },
+      source: PA_SOURCES.contact,
       phoneScript: [
         'Start by stating your full name, last 4 digits of SSN (only when verified on the official line), and claim confirmation number.',
         'State clearly what you need resolved (e.g., Combined Wage Claim transfer, missing employer wages on UC-44F, severance review, or identity hold).',
@@ -400,6 +462,7 @@ export const PA_RULE_PACK: StateRulePack = {
         number: PAT_LINE,
         hours: '24/7 automated phone filing (if you prefer not to file online)',
       },
+      source: PA_SOURCES.weeklyCert,
       substeps: [
         'Choose your method: file online at benefits.uc.pa.gov, OR call PAT (Pennsylvania Automated Telephone) at 1-888-255-4728 (available 24/7) if you don’t want to file online.',
         'Report GROSS earnings (before taxes) for the week you actually WORKED — not the week you were paid.',
@@ -464,6 +527,7 @@ export const PA_RULE_PACK: StateRulePack = {
         label: 'File Appeal on PA UC Benefits Portal',
         url: 'https://benefits.uc.pa.gov',
       },
+      source: PA_SOURCES.overview,
       substeps: [
         'Check the exact "Determination Date" / "Mailing Date" printed on the notice — NOT the day it arrived in your mailbox.',
         'In your appeal statement, state simply that you disagree with the determination and why (keep it factual and concise).',
@@ -694,6 +758,7 @@ export const PA_RULE_PACK: StateRulePack = {
       detail:
         'Pennsylvania generally requires at least 18 credit weeks and minimum qualifying wages inside your base year. With fewer than 18 weeks, you might get a financially ineligible UC-44F notice.',
       tip: 'Check if you had wages from a previous job or ANOTHER state in your base year (Combined Wage Claim). Always verify the UC-44F wage chart.',
+      source: PA_SOURCES.creditWeeks,
       appliesWhen: ({ intake }) =>
         intake.weeksWorkedInBaseYear === 'under_18' || intake.baseYearWages === 'under_min',
     },
@@ -704,6 +769,7 @@ export const PA_RULE_PACK: StateRulePack = {
       detail:
         'Under PA UC law, only severance above 40% of the statewide average annual wage is deducted week-by-week from your benefits. Below that threshold, severance generally does not reduce PA UC.',
       tip: 'Even if you expect a large severance delay, file your claim right away so your 52-week benefit year begins and keep your paperwork ready.',
+      source: PA_SOURCES.severance,
       appliesWhen: ({ intake }) => intake.receivingSeverance !== 'none',
     },
     {
@@ -714,6 +780,7 @@ export const PA_RULE_PACK: StateRulePack = {
       detail:
         'PA only deducts vacation pay if you have a definite date to return to work and the pay is more than your partial benefit credit. On a permanent or indefinite layoff, it isn’t deducted.',
       tip: 'Still report it when PA asks, and keep paperwork that shows it separately from any severance, because severance has its own rules.',
+      source: PA_SOURCES.vacation,
       appliesWhen: ({ intake }) => intake.receivingPtoPayout,
     },
     {
@@ -723,6 +790,7 @@ export const PA_RULE_PACK: StateRulePack = {
       title: 'PA offers free language help',
       detail: `PA’s Office of Unemployment Compensation provides language services free of charge. Spanish speakers can also file weekly certifications by phone at ${SPANISH_CERTIFICATION_LINE}.`,
       tip: 'When you call, say your language first and ask for an interpreter. Don’t guess at a question you don’t fully understand.',
+      source: PA_SOURCES.apply,
       appliesWhen: ({ intake }) => intake.preferredLanguage !== 'en',
     },
     {

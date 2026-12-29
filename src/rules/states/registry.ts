@@ -1,5 +1,11 @@
 import { hasDecision, type StateCode } from '../../types/claim'
-import type { ActionRule, DocumentRule, EligibilityFlagRule, StateRulePack } from '../schema'
+import type {
+  ActionRule,
+  DocumentRule,
+  EligibilityFlagRule,
+  SourceCitation,
+  StateRulePack,
+} from '../schema'
 import { PA_RULE_PACK } from './PA'
 
 function makeRoutingOnlyPack(config: {
@@ -18,6 +24,8 @@ function makeRoutingOnlyPack(config: {
   /** Calendar days to appeal a determination. Only set this from an official source. */
   appealDays?: number
   appealRollsToBusinessDay?: boolean
+  appealSource?: SourceCitation
+  extraSources?: SourceCitation[]
 }): StateRulePack {
   const place = config.code === 'OTHER' ? 'your state' : config.name
   const appealActionId = `${config.code.toLowerCase()}-file-appeal`
@@ -36,6 +44,7 @@ function makeRoutingOnlyPack(config: {
         label: `Open ${config.portalName}`,
         url: config.officialPortalUrl,
       },
+      source: config.appealSource,
       substeps: [
         'Gather your ID, Social Security Number (enter on the official .gov site only), and 18 months of employer details.',
         'If you also worked in PA or another state, list every employer so wages can be transferred if you request a Combined Wage Claim.',
@@ -82,6 +91,7 @@ function makeRoutingOnlyPack(config: {
         label: `Open ${config.portalName}`,
         url: config.officialPortalUrl,
       },
+      source: config.appealSource,
       substeps: [
         'Find the mailing or determination date and the appeal instructions on your notice.',
         'Send your appeal the way the notice describes, and keep proof of the date you sent it.',
@@ -185,6 +195,16 @@ function makeRoutingOnlyPack(config: {
     baseYearRuleSummary:
       'Most states use the first 4 of the last 5 completed calendar quarters (some also offer an Alternate Base Year).',
     lastVerifiedDate: '2026-12',
+    sources: [
+      {
+        label: `${config.agencyName} — Official Portal`,
+        url: config.officialPortalUrl,
+        verifiedDate: '2026-12',
+        topic: 'Official filing portal',
+      },
+      ...(config.appealSource ? [config.appealSource] : []),
+      ...(config.extraSources ?? []),
+    ],
     actionRules: genericActions,
     eligibilityFlags: genericFlags,
     documentRules: genericDocs,
@@ -217,6 +237,12 @@ export const STATE_REGISTRY: Record<StateCode, StateRulePack> = {
     // https://nj.gov/labor/myunemployment/appeals/claimant/ (checked 2026-12-28)
     appealDays: 21,
     appealRollsToBusinessDay: true,
+    appealSource: {
+      label: 'NJ Dept. of Labor — Unemployment Appeals',
+      url: 'https://nj.gov/labor/myunemployment/appeals/claimant/',
+      verifiedDate: '2026-12',
+      topic: 'Appeal deadline',
+    },
   }),
   NY: makeRoutingOnlyPack({
     code: 'NY',
@@ -240,6 +266,12 @@ export const STATE_REGISTRY: Record<StateCode, StateRulePack> = {
     waitingWeek: true,
     // Ohio Rev. Code 4141.281(A) (checked 2026-12-28)
     appealDays: 21,
+    appealSource: {
+      label: 'Ohio Revised Code § 4141.281 (Appeals)',
+      url: 'https://codes.ohio.gov/ohio-revised-code/section-4141.281',
+      verifiedDate: '2026-12',
+      topic: 'Appeal deadline',
+    },
   }),
   DE: makeRoutingOnlyPack({
     code: 'DE',
@@ -252,6 +284,12 @@ export const STATE_REGISTRY: Record<StateCode, StateRulePack> = {
     waitingWeek: true,
     // 19 Del. Code 3318(b) (checked 2026-12-28)
     appealDays: 15,
+    appealSource: {
+      label: '19 Delaware Code § 3318(b) (Appeals)',
+      url: 'https://delcode.delaware.gov/title19/c033/sc02/index.html',
+      verifiedDate: '2026-12',
+      topic: 'Appeal deadline',
+    },
   }),
   MD: makeRoutingOnlyPack({
     code: 'MD',
@@ -264,6 +302,12 @@ export const STATE_REGISTRY: Record<StateCode, StateRulePack> = {
     waitingWeek: false,
     // https://labor.maryland.gov/uiappeals/ (checked 2026-12-28)
     appealDays: 15,
+    appealSource: {
+      label: 'Maryland Dept. of Labor — UI Appeals',
+      url: 'https://labor.maryland.gov/uiappeals/',
+      verifiedDate: '2026-12',
+      topic: 'Appeal deadline',
+    },
   }),
   WV: makeRoutingOnlyPack({
     code: 'WV',
@@ -276,6 +320,12 @@ export const STATE_REGISTRY: Record<StateCode, StateRulePack> = {
     waitingWeek: true,
     // W. Va. Code 21A-7-8 (checked 2026-12-28)
     appealDays: 8,
+    appealSource: {
+      label: 'West Virginia Code § 21A-7-8 (Appeals)',
+      url: 'https://code.wvlegislature.gov/21A-7-8/',
+      verifiedDate: '2026-12',
+      topic: 'Appeal deadline',
+    },
   }),
   VA: makeRoutingOnlyPack({
     code: 'VA',
@@ -288,6 +338,12 @@ export const STATE_REGISTRY: Record<StateCode, StateRulePack> = {
     waitingWeek: true,
     // Va. Code 60.2-619 (checked 2026-12-28)
     appealDays: 30,
+    appealSource: {
+      label: 'Code of Virginia § 60.2-619 (Appeals)',
+      url: 'https://law.lis.virginia.gov/vacode/title60.2/chapter6/section60.2-619/',
+      verifiedDate: '2026-12',
+      topic: 'Appeal deadline',
+    },
   }),
   OTHER: makeRoutingOnlyPack({
     code: 'OTHER',

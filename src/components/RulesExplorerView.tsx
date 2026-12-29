@@ -190,6 +190,34 @@ export function RulesExplorerView() {
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-card">
+            <h2 className="text-lg font-bold text-navy-900">Official sources</h2>
+            <p className="mt-1 text-sm text-slate-500">
+              Public government websites and state statutes used for {active.name}.
+            </p>
+            <ul className="mt-4 divide-y divide-slate-200">
+              {active.sources.map((src) => (
+                <li key={src.url} className="flex flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                  <div>
+                    <a
+                      href={src.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 text-base font-semibold text-navy-800 underline-offset-4 hover:underline"
+                    >
+                      <span>{src.label}</span>
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    </a>
+                    {src.topic && <p className="text-sm text-slate-600">{src.topic}</p>}
+                  </div>
+                  <span className="shrink-0 text-sm text-slate-500">
+                    Verified {formatMonth(src.verifiedDate)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-card">
             <h2 className="text-lg font-bold text-navy-900">What the official words mean</h2>
             <dl className="mt-3 divide-y divide-slate-200">
               {getGlossary(active).map(({ term, meaning }) => (

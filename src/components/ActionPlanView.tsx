@@ -364,6 +364,20 @@ function StepRow({
               <strong className="font-semibold text-navy-900">Form:</strong> {action.formCode}
             </p>
           )}
+          {action.source && (
+            <p className="text-sm text-slate-600">
+              Official source:{' '}
+              <a
+                href={action.source.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-navy-700 underline underline-offset-4 hover:text-navy-900"
+              >
+                <span>{action.source.label}</span>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              </a>
+            </p>
+          )}
           <WordMeanings terms={terms} />
         </div>
       </div>
@@ -740,6 +754,20 @@ export function ActionPlanView({
                         <strong className="font-semibold text-navy-900">Tip:</strong>{' '}
                         <PhoneText>{flag.tip}</PhoneText>
                       </p>
+                      {flag.source && (
+                        <p className="text-sm text-slate-600">
+                          Official source:{' '}
+                          <a
+                            href={flag.source.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-navy-700 underline underline-offset-4 hover:text-navy-900"
+                          >
+                            <span>{flag.source.label}</span>
+                            <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          </a>
+                        </p>
+                      )}
                       <WordMeanings terms={flagTerms.get(flag.id) ?? []} />
                     </div>
                   </article>

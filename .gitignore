@@ -14,6 +14,7 @@ dist-ssr/
 # Logs
 *.log
 npm-debug.log*
+annual-refresh-report.md
 
 # Editor / OS files
 .vscode/*

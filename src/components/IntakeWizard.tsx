@@ -944,11 +944,7 @@ export function IntakeWizard({
                 </label>
                 <p id="field-receivingSeverance-hint" className="mt-0.5 text-sm text-slate-600">
                   {severance
-                    ? `${filingState.name} only deducts severance above ${usd.format(severance.amount)}${
-                        severance.isOutdated
-                          ? '. That figure is from a different year, so check the current one with the state.'
-                          : ` for claims starting in ${claimWeekStart.getFullYear()}.`
-                      }`
+                    ? `${filingState.name} only deducts severance above ${usd.format(severance.amount)}.`
                     : 'States treat severance differently. Report it when you file.'}
                 </p>
                 <select
