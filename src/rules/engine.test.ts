@@ -54,6 +54,19 @@ describe('deadlines count from the filing date', () => {
     },
   )
 
+  it('never calls the date a letter is expected a deadline', () => {
+    const due = (today: string) => describeDue(action(planOn(today, filed), 'pa-review-uc-44f')!)
+    expect(due('2026-12-08')).not.toMatch(/deadline/i)
+    expect(due('2026-12-30')).toBe('Expect it by about Dec 8, 2026')
+  })
+
+  it('counts a single day as one', () => {
+    const label = (today: string) => milestone(planOn(today, filed), 'ms-careerlink')?.relativeLabel
+    expect(label('2026-12-29')).toBe('2 days remaining')
+    expect(label('2026-12-30')).toBe('1 day remaining')
+    expect(label('2027-01-01')).toBe('1 day past deadline!')
+  })
+
   it('says so once the CareerLink deadline has passed', () => {
     const plan = planOn('2027-02-15', filed)
     expect(milestone(plan, 'ms-careerlink')?.status).toBe('overdue')
@@ -174,11 +187,11 @@ describe('states other than PA', () => {
 
   it('points to the notice when we have no verified appeal window', () => {
     const plan = planOn('2026-12-29', {
-      primaryWorkState: 'NY',
+      primaryWorkState: 'OTHER',
       claimStage: 'got_determination',
       determinationDate: '2026-12-18',
     })
-    expect(getStatePack('NY').appealDays).toBeUndefined()
+    expect(getStatePack('OTHER').appealDays).toBeUndefined()
     expect(milestone(plan, 'ms-appeal-deadline')).toBeUndefined()
     expect(milestone(plan, 'ms-appeal-generic')?.dateLabel).toBe('Check your notice today')
   })
@@ -259,19 +272,51 @@ describe('PA severance threshold', () => {
 })
 
 describe('claim-week dates', () => {
-  it('uses the second Sunday after filing for the first PA certification', () => {
-    const plan = planOn('2026-12-29')
-    expect(milestone(plan, 'ms-first-cert')?.dateLabel).toBe('Jan 10, 2027')
-    expect(action(plan, 'pa-weekly-certification')?.computedDueDate).toBe('Jan 10, 2027')
+  const certification = (iso: string, intake: Partial<AnsweredIntake> = {}) => {
+    const plan = planOn(iso, intake)
+    const { title, dateLabel, relativeLabel, detail } = milestone(plan, 'ms-first-cert')!
+    const due = describeDue(action(plan, 'pa-weekly-certification')!)
+    return { title, dateLabel, relativeLabel, detail, due }
+  }
+  const filed = (claimFiledDate: string) =>
+    ({ claimStage: 'initial_submitted', claimFiledDate }) as const
+
+  it('opens the first PA certification on the first Sunday after filing, like the handbook', () => {
+    // The handbook's example: file on Monday the 3rd, certify from Sunday the 9th to Saturday the 15th.
+    const before = certification('2026-08-05', filed('2026-08-03'))
+    expect(before.due).toBe('Opens in 4 days (Aug 9, 2026)')
+    expect(before.dateLabel).toBe('Aug 9, 2026')
+
+    for (const day of ['2026-08-09', '2026-08-12', '2026-08-15']) {
+      const open = certification(day, filed('2026-08-03'))
+      expect(open.title).toContain('First Weekly Certification')
+      expect(open.due).toBe('Open now. File it by Saturday (Aug 15, 2026)')
+      expect(open.detail).toContain('11 PM on Saturday, Aug 15, 2026')
+    }
   })
 
-  it('moves on to the next Sunday after the first certification', () => {
-    const plan = planOn('2027-02-15', {
-      claimStage: 'initial_submitted',
-      claimFiledDate: '2026-12-01',
+  it('says PA’s own pages disagree about the first certification', () => {
+    expect(certification('2026-12-29').detail).toMatch(/confirmation.*first Sunday.*second/)
+  })
+
+  it('never hides a certification that can still be filed', () => {
+    const later = certification('2027-02-15', filed('2026-12-01'))
+    expect(later.title).toBe('Weekly Certification for Last Week')
+    expect(later.dateLabel).toBe('By Feb 20, 2027')
+    expect(later.relativeLabel).toBe('Open now')
+    expect(later.detail).toContain('The next one opens on Feb 21, 2027')
+  })
+
+  it.each([
+    ['2026-12-29', 'Jan 3, 2027'],
+    ['2027-01-03', 'Jan 10, 2027'],
+  ])('waits a week to certify after reopening on %s', (today, expected) => {
+    const reopened = certification(today, {
+      claimStage: 'reopen_or_additional',
+      claimFiledDate: '2026-06-01',
     })
-    expect(milestone(plan, 'ms-first-cert')?.title).toBe('Next Weekly Certification')
-    expect(milestone(plan, 'ms-first-cert')?.dateLabel).toBe('Feb 21, 2027')
+    expect(reopened.dateLabel).toBe(expected)
+    expect(reopened.title).toBe('Next Weekly Certification')
   })
 
   it.each([
@@ -366,9 +411,9 @@ describe('the soonest deadline comes first', () => {
     const plan = planOn('2026-12-29', { ...decided, determinationDate: '' })
     expect(plan.actions[0].id).toBe('pa-appeal-deadline-21')
     expect(describeDue(plan.actions[0])).toContain('Check your notice')
-    const ny = planOn('2026-12-29', { ...decided, primaryWorkState: 'NY' })
-    expect(ny.actions[0].id).toBe('ny-file-appeal')
-    expect(describeDue(ny.actions[0])).toContain('Check your notice')
+    const other = planOn('2026-12-29', { ...decided, primaryWorkState: 'OTHER' })
+    expect(other.actions[0].id).toBe('other-file-appeal')
+    expect(describeDue(other.actions[0])).toContain('Check your notice')
   })
 
   it.each(STAGES)('sorts dates within each priority, never across them (%s)', (claimStage) => {
@@ -408,7 +453,7 @@ describe('the soonest deadline comes first', () => {
   it('doesn’t call a target or a certification a deadline', () => {
     const plan = planOn('2026-12-29')
     expect(describeDue(action(plan, 'pa-file-initial-online')!)).toBe('Do this by Dec 31, 2026')
-    expect(describeDue(action(plan, 'pa-weekly-certification')!)).toBe('Opens in 12 days (Jan 10, 2027)')
+    expect(describeDue(action(plan, 'pa-weekly-certification')!)).toBe('Opens in 5 days (Jan 3, 2027)')
   })
 })
 

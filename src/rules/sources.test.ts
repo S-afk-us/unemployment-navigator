@@ -46,9 +46,9 @@ describe('authoritative source policy', () => {
       // Any state that publishes an appeal window must cite an official appeal source
       if (pack.appealDays !== undefined) {
         expect(
-          pack.sources.length,
+          pack.sources.some((src) => /appeal/i.test(src.topic ?? '')),
           `${code} specifies appealDays (${pack.appealDays}) without a dedicated appeal source`,
-        ).toBeGreaterThanOrEqual(2)
+        ).toBe(true)
       }
 
       // Every inline citation on actions and heads-up flags must be authoritative & dated
@@ -56,6 +56,11 @@ describe('authoritative source policy', () => {
         if (rule.source) {
           expect(isAuthoritativeUrl(rule.source.url), `${code}/${rule.id}`).toBe(true)
           expect(rule.source.verifiedDate, `${code}/${rule.id}`).toMatch(VERIFIED_DATE_PATTERN)
+        }
+        for (const { problem, source } of rule.troubles) {
+          if (!source) continue
+          expect(isAuthoritativeUrl(source.url), `${code}/${rule.id}: ${problem}`).toBe(true)
+          expect(source.verifiedDate, `${code}/${rule.id}: ${problem}`).toMatch(VERIFIED_DATE_PATTERN)
         }
       }
       for (const flag of pack.eligibilityFlags) {

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -16,6 +16,13 @@ import { findDateProblems, type DateField } from '../rules/dateChecks'
 import { formatCompactDate } from '../rules/dateUtils'
 import { findTerms, getGlossary } from '../rules/glossary'
 import { describeDue, getUpcomingSteps, isPressing } from '../rules/nextSteps'
+import {
+  DOCUMENT_GROUPS,
+  FLAG_GROUPS,
+  getPlanTerms,
+  groupFlags,
+  STEP_GROUPS,
+} from '../rules/planGroups'
 import { STATE_OPTIONS } from '../rules/states/registry'
 import type {
   ActionPlan,
@@ -23,19 +30,25 @@ import type {
   ResolvedAction,
   ResolvedDocument,
   ResolvedFlag,
+  SourceCitation,
+  Trouble,
 } from '../rules/schema'
 import {
   getSkippedQuestions,
-  type ActionPriority,
   type ClaimIntake,
   type StateCode,
 } from '../types/claim'
 import { splitPhoneNumbers } from '../utils/phone'
+import { isPhoneApp } from '../utils/platform'
 import type { IntakeTarget } from '../utils/screens'
+import { OutOfDateNotice } from './OutOfDateNotice'
 import { PhoneText } from './PhoneText'
+import { PlanPdfButtons } from './PlanPdfButtons'
+import { ServiceAlertNotice } from './ServiceAlertNotice'
 
 interface ActionPlanViewProps {
   plan: ActionPlan
+  today: Date
   intake: ClaimIntake
   completedActionIds: string[]
   checkedDocumentIds: string[]
@@ -44,27 +57,10 @@ interface ActionPlanViewProps {
   onOverrideFilingState: (state: StateCode | null) => void
   onEditIntake: (target?: IntakeTarget) => void
   onResetAll?: () => void
+  remindersPanel?: ReactNode
 }
 
 type PlanTab = 'steps' | 'headsUp' | 'dates' | 'documents' | 'calls'
-
-const STEP_GROUPS: Array<{ title: string; priorities: ActionPriority[] }> = [
-  { title: 'Most important', priorities: ['critical'] },
-  { title: 'Do these too', priorities: ['high', 'recommended'] },
-  { title: 'Only if you need them', priorities: ['conditional'] },
-]
-
-const DOCUMENT_GROUPS: Array<{ title: string; requirement: ResolvedDocument['requirement'] }> = [
-  { title: 'You’ll need these', requirement: 'essential' },
-  { title: 'Only if they apply to you', requirement: 'if_applicable' },
-  { title: 'Good to have', requirement: 'helpful' },
-]
-
-/** Most serious first. */
-const FLAG_GROUPS: Array<{ title: string; severities: Array<ResolvedFlag['severity']> }> = [
-  { title: 'Could affect your claim', severities: ['blocker', 'caution'] },
-  { title: 'Good to know', severities: ['positive', 'info'] },
-]
 
 const FLAG_ICONS: Record<
   ResolvedFlag['severity'],
@@ -235,21 +231,82 @@ function WordMeanings({ terms }: { terms: GlossaryTerm[] }) {
   ))
 }
 
+function OfficialSource({ source }: { source: SourceCitation }) {
+  return (
+    <p className="text-sm text-slate-600">
+      Official source:{' '}
+      <a
+        href={source.url}
+        target="_blank"
+        rel="noreferrer"
+        className="inline-flex items-center gap-1 font-semibold text-navy-700 underline underline-offset-4 hover:text-navy-900"
+      >
+        <span>{source.label}</span>
+        <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      </a>
+    </p>
+  )
+}
+
+/** One problem, folded so the list is quick to look through. The fix is always printed. */
+function TroubleRow({ trouble, terms }: { trouble: Trouble; terms: GlossaryTerm[] }) {
+  const [isOpen, setIsOpen] = useState(false)
+  const fixId = useId()
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => setIsOpen(!isOpen)}
+        aria-expanded={isOpen}
+        aria-controls={fixId}
+        className="group flex min-h-12 w-full items-center justify-between gap-3 py-2.5 text-left font-medium leading-snug text-navy-900"
+      >
+        <span className="group-hover:underline group-hover:underline-offset-4">{trouble.problem}</span>
+        <ChevronDown
+          aria-hidden="true"
+          className={`no-print h-5 w-5 shrink-0 text-slate-500 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+        />
+      </button>
+      <div id={fixId} className={`space-y-2 pb-4 ${isOpen ? 'block' : 'hidden print:block'}`}>
+        <p>
+          <PhoneText>{trouble.fix}</PhoneText>
+        </p>
+        <WordMeanings terms={terms} />
+        {trouble.source && (
+          <div className="print:hidden">
+            <OfficialSource source={trouble.source} />
+          </div>
+        )}
+      </div>
+    </li>
+  )
+}
+
 function StepRow({
   action,
-  terms,
+  glossary,
   done,
   expanded,
   onToggleDone,
   onToggleExpanded,
 }: {
   action: ResolvedAction
-  terms: GlossaryTerm[]
+  glossary: GlossaryTerm[]
   done: boolean
   expanded: boolean
   onToggleDone: () => void
   onToggleExpanded: () => void
 }) {
+  const terms = findTerms(
+    [
+      action.title,
+      action.summary,
+      action.whyItMatters,
+      ...(action.substeps ?? []),
+      ...(action.phoneScript ?? []),
+    ],
+    glossary,
+  )
   return (
     <article className="print-break-avoid flex items-start gap-1 px-2 sm:px-4">
       <button
@@ -364,21 +421,23 @@ function StepRow({
               <strong className="font-semibold text-navy-900">Form:</strong> {action.formCode}
             </p>
           )}
-          {action.source && (
-            <p className="text-sm text-slate-600">
-              Official source:{' '}
-              <a
-                href={action.source.url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 font-semibold text-navy-700 underline underline-offset-4 hover:text-navy-900"
-              >
-                <span>{action.source.label}</span>
-                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              </a>
-            </p>
-          )}
+          {action.source && <OfficialSource source={action.source} />}
           <WordMeanings terms={terms} />
+
+          <div className="pt-2">
+            <h5 className="font-semibold text-navy-900">If something goes wrong</h5>
+            <ul className="mt-1 divide-y divide-slate-200 border-y border-slate-200">
+              {action.troubles.map((trouble) => (
+                <TroubleRow
+                  key={trouble.problem}
+                  trouble={trouble}
+                  terms={findTerms([trouble.problem, trouble.fix], glossary).filter(
+                    (term) => !terms.includes(term),
+                  )}
+                />
+              ))}
+            </ul>
+          </div>
         </div>
       </div>
     </article>
@@ -423,6 +482,7 @@ function DocumentRow({
 
 export function ActionPlanView({
   plan,
+  today,
   intake,
   completedActionIds,
   checkedDocumentIds,
@@ -431,6 +491,7 @@ export function ActionPlanView({
   onOverrideFilingState,
   onEditIntake,
   onResetAll,
+  remindersPanel,
 }: ActionPlanViewProps) {
   const [activeTab, setActiveTab] = useState<PlanTab>('steps')
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
@@ -450,7 +511,7 @@ export function ActionPlanView({
   const filingDateNeeded = filing.status === 'date_needed'
   const mainTel = splitPhoneNumbers(phoneKit.primaryNumber).find((part) => part.tel)?.tel
   const skippedQuestions = getSkippedQuestions(intake)
-  const dateProblemEntries = Object.entries(findDateProblems(intake, new Date())) as Array<
+  const dateProblemEntries = Object.entries(findDateProblems(intake, today)) as Array<
     [DateField, string]
   >
 
@@ -459,10 +520,7 @@ export function ActionPlanView({
   const doneSteps = plan.actions.filter((a) => completedSet.has(a.id)).length
   const doneDocs = plan.documents.filter((d) => checkedDocSet.has(d.id)).length
   const glossary = getGlossary(statePack)
-  const flagGroups = FLAG_GROUPS.map(({ title, severities }) => ({
-    title,
-    flags: severities.flatMap((s) => plan.eligibilityFlags.filter((f) => f.severity === s)),
-  }))
+  const flagGroups = groupFlags(plan)
   // Every heads-up is open at once, so each word is only explained the first time it comes up.
   const flagTerms = new Map<string, GlossaryTerm[]>()
   const explained = new Set<GlossaryTerm>()
@@ -473,10 +531,7 @@ export function ActionPlanView({
     newTerms.forEach((term) => explained.add(term))
     flagTerms.set(flag.id, newTerms)
   }
-  const planTerms = findTerms(
-    [JSON.stringify([plan.intro, plan.actions, plan.eligibilityFlags, plan.timeline, plan.documents])],
-    glossary,
-  )
+  const planTerms = getPlanTerms(plan)
 
   const warningCount = plan.eligibilityFlags.filter((f) =>
     FLAG_GROUPS[0].severities.includes(f.severity),
@@ -537,12 +592,16 @@ export function ActionPlanView({
         </p>
       )}
 
+      <ServiceAlertNotice alert={statePack.serviceAlert} />
+      <OutOfDateNotice statePack={statePack} today={today} />
+
       <NextStepPanel
         plan={plan}
         completedActionIds={completedActionIds}
         onAddNoticeDate={() => onEditIntake('determinationDate')}
         onShowStep={showStep}
       />
+      {remindersPanel}
 
       {(dateProblemEntries.length > 0 || filingDateNeeded || skippedQuestions.length > 0) && (
         <div className="mt-4 divide-y divide-amber-300 rounded-2xl border border-amber-300 bg-amber-50 px-5 text-base leading-relaxed text-amber-950">
@@ -637,10 +696,20 @@ export function ActionPlanView({
           <Pencil className="h-4 w-4" aria-hidden="true" />
           Edit my answers
         </button>
-        <button type="button" onClick={() => window.print()} className={QUIET_BUTTON}>
-          <Printer className="h-4 w-4" aria-hidden="true" />
-          Print or save
-        </button>
+        {isPhoneApp ? (
+          <PlanPdfButtons
+            plan={plan}
+            intake={intake}
+            completedActionIds={completedActionIds}
+            checkedDocumentIds={checkedDocumentIds}
+            className={QUIET_BUTTON}
+          />
+        ) : (
+          <button type="button" onClick={() => window.print()} className={QUIET_BUTTON}>
+            <Printer className="h-4 w-4" aria-hidden="true" />
+            Print or save
+          </button>
+        )}
         <a
           href={statePack.officialPortalUrl}
           target="_blank"
@@ -698,6 +767,9 @@ export function ActionPlanView({
             />
           </div>
         </div>
+        <p className="no-print max-w-[65ch] text-base leading-relaxed text-slate-700">
+          Open a step to see how to do it, and how to get back on track if something goes wrong.
+        </p>
 
         {STEP_GROUPS.map((group) => {
           const steps = plan.actions.filter((a) => group.priorities.includes(a.priority))
@@ -708,16 +780,7 @@ export function ActionPlanView({
                 <StepRow
                   key={action.id}
                   action={action}
-                  terms={findTerms(
-                    [
-                      action.title,
-                      action.summary,
-                      action.whyItMatters,
-                      ...(action.substeps ?? []),
-                      ...(action.phoneScript ?? []),
-                    ],
-                    glossary,
-                  )}
+                  glossary={glossary}
                   done={completedSet.has(action.id)}
                   expanded={Boolean(expandedIds[action.id])}
                   onToggleDone={() => toggleStepDone(action.id)}
@@ -754,20 +817,7 @@ export function ActionPlanView({
                         <strong className="font-semibold text-navy-900">Tip:</strong>{' '}
                         <PhoneText>{flag.tip}</PhoneText>
                       </p>
-                      {flag.source && (
-                        <p className="text-sm text-slate-600">
-                          Official source:{' '}
-                          <a
-                            href={flag.source.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 font-semibold text-navy-700 underline underline-offset-4 hover:text-navy-900"
-                          >
-                            <span>{flag.source.label}</span>
-                            <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                          </a>
-                        </p>
-                      )}
+                      {flag.source && <OfficialSource source={flag.source} />}
                       <WordMeanings terms={flagTerms.get(flag.id) ?? []} />
                     </div>
                   </article>
@@ -788,7 +838,7 @@ export function ActionPlanView({
       <PlanSection title="Dates" isOpen={activeTab === 'dates'}>
         <p className="max-w-[65ch] text-base leading-relaxed text-slate-700">
           {filing.status === 'not_filed'
-            ? 'You haven’t filed yet, so these dates assume you file today. They will move if you wait.'
+            ? `You haven’t filed yet, so these dates assume you file on ${formatCompactDate(filing.date ?? today)}. They will move if you file later.`
             : filing.date
               ? `Counted from the date you filed (${formatCompactDate(filing.date)}).`
               : 'Add the date you filed to calculate your deadlines.'}{' '}
@@ -835,7 +885,9 @@ export function ActionPlanView({
                 <strong className="font-semibold text-navy-900">
                   {baseYear.startDateLabel} – {baseYear.endDateLabel}
                 </strong>{' '}
-                ({baseYear.quarterLabel}){filing.status === 'not_filed' && ', if you file today'}.
+                ({baseYear.quarterLabel}){filing.status === 'not_filed' &&
+                  `, if you file on ${formatCompactDate(filing.date ?? today)}`}
+                .
                 This is usually the period of wages your claim is based on. It skips the most recent
                 completed quarter ({baseYear.excludedQuarterLabel.split(' ').slice(0, 2).join(' ')}).
               </>
@@ -939,7 +991,9 @@ export function ActionPlanView({
             <h3 className="text-xl font-bold text-navy-900">Keep a call log</h3>
             <p className="mt-2 max-w-[65ch]">
               {phoneKit.recordKeepReminder}{' '}
-              <span className="no-print">Your printed plan has a call log you can fill in.</span>
+              <span className="no-print">
+                Your {isPhoneApp ? 'PDF' : 'printed plan'} has a call log you can fill in.
+              </span>
             </p>
             <div className="print-only mt-3 hidden">
               <table className="w-full border-collapse text-left text-sm">

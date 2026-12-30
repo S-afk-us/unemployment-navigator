@@ -1,4 +1,5 @@
 import { Compass, FileCheck2, BookOpen, ShieldCheck, ClipboardList, RotateCcw } from 'lucide-react'
+import { SAVED_PLACE } from '../utils/platform'
 
 export type AppView = 'welcome' | 'intake' | 'plan' | 'rules'
 
@@ -40,7 +41,7 @@ export function Header({
   ]
 
   return (
-    <header className="no-print sticky top-0 z-30 border-b border-slate-200/90 bg-white/95 backdrop-blur">
+    <header className="no-print safe-x safe-top sticky top-0 z-30 border-b border-slate-200/90 bg-white/95 backdrop-blur">
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-4 py-2 sm:px-6">
         <button
           type="button"
@@ -100,7 +101,7 @@ export function Header({
         <div className="hidden items-center gap-2 sm:flex">
           <div
             className="hidden items-center gap-1.5 whitespace-nowrap rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-800 lg:flex"
-            title="Your answers are saved only in this browser. They are never uploaded."
+            title={`Your answers are saved only ${SAVED_PLACE}. They are never uploaded.`}
           >
             <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-teal-700" aria-hidden="true" />
             <span>Stays on your device</span>

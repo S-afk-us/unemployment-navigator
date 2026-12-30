@@ -25,6 +25,11 @@ describe('phone numbers', () => {
     },
   )
 
+  it('leaves out fax numbers, but not a phone number after one', () => {
+    expect(numbersIn('You can fax 855-728-2329.')).toEqual([])
+    expect(numbersIn('Fax it to 855-728-2329, or call 1-888-313-7284.')).toEqual(['+18883137284'])
+  })
+
   it.each(Object.values(STATE_REGISTRY))('can all be called in $name', (pack) => {
     const listed = [
       pack.helplinePhone,

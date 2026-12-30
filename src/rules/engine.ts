@@ -12,6 +12,7 @@ import {
   addDays,
   adjustForWeekend,
   computeStandardBaseYear,
+  countDays,
   daysBetween,
   formatCompactDate,
   formatShortDate,
@@ -19,6 +20,7 @@ import {
   getNextSunday,
   parseLocalDate,
 } from './dateUtils'
+import { getFirstFilingDay } from './filingDay'
 import type {
   ActionPlan,
   DocumentRule,
@@ -35,8 +37,8 @@ import type {
 import { getStateName, getStatePack } from './states/registry'
 
 /** Works out what we know about when the claim was filed. */
-function resolveFiling(intake: AnsweredIntake, today: Date): FilingInfo {
-  if (intake.claimStage === 'not_yet') return { status: 'not_filed', date: today }
+function resolveFiling(intake: AnsweredIntake, today: Date, firstFilingDay: Date): FilingInfo {
+  if (intake.claimStage === 'not_yet') return { status: 'not_filed', date: firstFilingDay }
   const filed = parseLocalDate(intake.claimFiledDate)
   if (!filed || daysBetween(today, filed) > 0) return { status: 'date_needed', date: null }
   return { status: 'filed', date: filed }
@@ -178,7 +180,7 @@ function evaluateRouting(
 
   if (specialProgram === 'ucfe') {
     interstateNotes.push(
-      'Federal civilian employees (UCFE) generally file in the state of their last official duty station (or state of residence if last duty station was overseas).',
+      'Federal civilian employees (UCFE) generally file in the state of their last official duty station. If you’ve worked somewhere else since then, file in the state of that newer job. If your last duty station was outside the U.S., file where you live.',
     )
   } else if (specialProgram === 'ucx') {
     interstateNotes.push(
@@ -206,12 +208,19 @@ function evaluateRouting(
 
 /** What to say first, which depends on how far along the person is. */
 function buildIntro(
-  { intake, routing }: EvaluationContext,
+  { intake, today, firstFilingDay, routing }: EvaluationContext,
   statePack: StateRulePack,
   appeal: ResolvedAction | undefined,
 ): PlanIntro {
   const { headline, explanation, interstateNotes } = routing
-  if (intake.claimStage === 'not_yet') return { headline, explanation, notes: interstateNotes }
+  const startDate = formatCompactDate(firstFilingDay)
+  const mustWait = daysBetween(today, firstFilingDay) > 0
+  const whyWait = mustWait
+    ? ` Wait until ${startDate}, because ${statePack.agencyShortName} usually denies a week when you worked about your normal hours. If you work much less than normal before then, you can do this sooner.`
+    : ''
+  if (intake.claimStage === 'not_yet') {
+    return { headline, explanation: `${explanation}${whyWait}`, notes: interstateNotes }
+  }
 
   const isUnlisted = statePack.code === 'OTHER'
   const claim = isUnlisted ? 'unemployment claim' : `${statePack.name} claim`
@@ -229,8 +238,8 @@ function buildIntro(
   switch (intake.claimStage) {
     case 'reopen_or_additional':
       return {
-        headline: `Reopen your ${claim} this week`,
-        explanation: `Sign in to your existing ${isUnlisted ? 'state' : agency} account instead of making a new one. If your benefit year has ended, you’ll need to file a new claim.`,
+        headline: mustWait ? `Reopen your ${claim} on ${startDate}` : `Reopen your ${claim} this week`,
+        explanation: `Sign in to your existing ${isUnlisted ? 'state' : agency} account instead of making a new one. If your benefit year has ended, you’ll need to file a new claim.${whyWait}`,
         notes,
       }
     case 'initial_submitted':
@@ -276,17 +285,37 @@ function buildIntro(
   }
 }
 
+interface NextCertification {
+  /** The Sunday it opens. */
+  opens: Date
+  /** The Saturday it closes. */
+  closes: Date
+  isOpen: boolean
+  isFirst: boolean
+}
+
 /** Null when we haven't verified how the state schedules certifications. */
 function resolveNextCertification(
-  { intake, today, filing }: EvaluationContext,
+  { intake, today, firstFilingDay, filing }: EvaluationContext,
   statePack: StateRulePack,
-): { date: Date; isFirst: boolean } | null {
-  if (!statePack.firstCertification) return null
-  if (filing.date && intake.claimStage !== 'reopen_or_additional') {
-    const first = addDays(getNextSunday(filing.date), 7)
-    if (daysBetween(today, first) >= 0) return { date: first, isFirst: true }
+): NextCertification | null {
+  if (!statePack.certificationWindow) return null
+  const thisSunday = getClaimWeekStart(today)
+  const isReopening = intake.claimStage === 'reopen_or_additional'
+  // Without a filing date, we say last week's is open. Checking too early costs them nothing, but
+  // waiting could cost a week of benefits.
+  const first = isReopening
+    ? getNextSunday(firstFilingDay)
+    : filing.date
+      ? getNextSunday(filing.date)
+      : null
+  const opens = first && daysBetween(first, thisSunday) < 0 ? first : thisSunday
+  return {
+    opens,
+    closes: addDays(opens, 6),
+    isOpen: daysBetween(opens, today) >= 0,
+    isFirst: !isReopening && first !== null && daysBetween(first, opens) === 0,
   }
-  return { date: today.getDay() === 0 ? addDays(today, 0) : getNextSunday(today), isFirst: false }
 }
 
 function resolveAppealDeadline(
@@ -307,11 +336,14 @@ function describeDaysUntil(days: number): string {
 
 const ADD_FILING_DATE = 'Add your filing date in Step 4'
 
+const CADENCE_NAMES = { weekly: 'Weekly', biweekly: 'Biweekly', unknown: '' }
+
 function buildTimeline(
   ctx: EvaluationContext,
   statePack: StateRulePack,
 ): TimelineMilestone[] {
-  const { intake, today, filing } = ctx
+  const { intake, today, firstFilingDay, filing } = ctx
+  const mustWait = daysBetween(today, firstFilingDay) > 0
   const datedEntries: Array<{ ms: TimelineMilestone; sortKey: number }> = []
 
   const lastDay = parseLocalDate(intake.lastDayWorked)
@@ -324,8 +356,8 @@ function buildTimeline(
         dateLabel: formatCompactDate(lastDay),
         relativeLabel:
           daysBetween(lastDay, today) >= 0
-            ? `${daysBetween(lastDay, today)} days ago`
-            : `in ${Math.abs(daysBetween(lastDay, today))} days`,
+            ? `${countDays(daysBetween(lastDay, today))} ago`
+            : `in ${countDays(daysBetween(today, lastDay))}`,
         detail: 'Keep final pay stubs, hours worked, and any separation letter from this date.',
         status: 'now',
         anchorKind: 'last_day',
@@ -335,26 +367,36 @@ function buildTimeline(
 
   if (intake.claimStage === 'not_yet') {
     datedEntries.push({
-      sortKey: today.getTime(),
+      sortKey: firstFilingDay.getTime(),
       ms: {
         id: 'ms-file-now',
         title: `File Initial Claim (${statePack.agencyShortName})`,
-        dateLabel: formatCompactDate(today),
-        relativeLabel: 'Recommended now',
-        detail: `Apply on ${statePack.portalName} right away so your benefit year begins this claim week.`,
+        dateLabel: statePack.serviceAlert?.newClaimsPaused
+          ? 'As soon as you can'
+          : formatCompactDate(firstFilingDay),
+        relativeLabel: statePack.serviceAlert?.newClaimsPaused
+          ? 'New claims are on hold'
+          : mustWait
+            ? 'Wait until then'
+            : 'Recommended now',
+        detail: statePack.serviceAlert?.newClaimsPaused
+          ? `${statePack.name} wasn’t taking new claims when we last checked. Keep checking the official site, and apply once it’s open again.`
+          : mustWait
+            ? `Apply on ${statePack.portalName} that week. If you apply sooner, your claim starts in a week when you were still working.`
+            : `Apply on ${statePack.portalName} right away so your benefit year begins this claim week.`,
         status: 'now',
         anchorKind: 'today',
       },
     })
   } else if (intake.claimStage === 'reopen_or_additional') {
     datedEntries.push({
-      sortKey: today.getTime(),
+      sortKey: firstFilingDay.getTime(),
       ms: {
         id: 'ms-reopen-now',
-        title: `Reopen / File Additional Claim (${statePack.agencyShortName})`,
-        dateLabel: formatCompactDate(today),
-        relativeLabel: 'Do this week',
-        detail: `Sign in to your existing ${statePack.portalName} account this week so your reopened claim covers this week (check your Benefit Year Ending date first).`,
+        title: `Reopen Your Claim (${statePack.agencyShortName})`,
+        dateLabel: formatCompactDate(firstFilingDay),
+        relativeLabel: mustWait ? 'Wait until then' : 'Do this week',
+        detail: `Sign in to your existing ${statePack.portalName} account ${mustWait ? 'that' : 'this'} week, so your claim covers it. Check when your benefit year ends first.`,
         status: 'now',
         anchorKind: 'today',
       },
@@ -378,21 +420,26 @@ function buildTimeline(
 
   const certification = resolveNextCertification(ctx, statePack)
   const needsWaitingWeek = statePack.waitingWeek && intake.claimStage !== 'reopen_or_additional'
-  if (certification) {
+  const certificationWindow = statePack.certificationWindow
+  if (certification && certificationWindow) {
+    const { opens, closes, isOpen, isFirst } = certification
+    const fileBy = `You have until ${certificationWindow.closes}, ${formatCompactDate(closes)}.`
     datedEntries.push({
-      sortKey: certification.date.getTime(),
+      sortKey: opens.getTime(),
       ms: {
         id: 'ms-first-cert',
-        title: !certification.isFirst
-          ? 'Next Weekly Certification'
+        title: !isFirst
+          ? isOpen
+            ? 'Weekly Certification for Last Week'
+            : 'Next Weekly Certification'
           : needsWaitingWeek
             ? 'First Weekly Certification (Unpaid Waiting Week)'
             : 'First Weekly Certification',
-        dateLabel: formatCompactDate(certification.date),
-        relativeLabel: describeDaysUntil(daysBetween(today, certification.date)),
-        detail: certification.isFirst
-          ? `Typically the second Sunday after you file. Your confirmation shows your exact date, so go by that.${needsWaitingWeek ? ' File even though week 1 is an unpaid waiting week — it clears the clock for paid weeks.' : ''}`
-          : `Submit your ${statePack.certificationCadence} certification online or by automated phone. If you have missed any weeks, contact ${statePack.agencyShortName} right away.`,
+        dateLabel: isOpen ? `By ${formatCompactDate(closes)}` : formatCompactDate(opens),
+        relativeLabel: isOpen ? 'Open now' : describeDaysUntil(daysBetween(today, opens)),
+        detail: isFirst
+          ? `${certificationWindow.firstNote} ${fileBy}${needsWaitingWeek ? ' File even though week 1 is an unpaid waiting week, because it only counts if you do.' : ''}`
+          : `${fileBy}${isOpen ? ` Already filed it? The next one opens on ${formatCompactDate(addDays(opens, 7))}.` : ''} If you have missed any weeks, contact ${statePack.agencyShortName} right away.`,
         status: 'upcoming',
         anchorKind: 'derived',
       },
@@ -431,7 +478,7 @@ function buildTimeline(
             ? describeDaysUntil(daysUntil)
             : 'In effect now',
         detail: intake.expectingWrittenRecall
-          ? 'Check your portal to confirm whether your written recall date waives work searches.'
+          ? 'You’re excused while your written return date stands. If it passes or is cancelled, start your searches the next week.'
           : statePack.workSearchSummary ?? 'Follow your state’s required weekly job-search log rules.',
         status: 'ongoing',
         anchorKind: 'derived',
@@ -475,11 +522,11 @@ function buildTimeline(
           relativeLabel: !due
             ? ADD_FILING_DATE
             : daysLeft < 0
-              ? `${Math.abs(daysLeft)} days past deadline!`
+              ? `${countDays(-daysLeft)} past deadline!`
               : daysLeft === 0
                 ? 'Due TODAY'
                 : filing.status === 'filed'
-                  ? `${daysLeft} days remaining`
+                  ? `${countDays(daysLeft)} remaining`
                   : `${days} days from filing`,
           detail:
             due && daysLeft < 0
@@ -511,10 +558,10 @@ function buildTimeline(
           dateLabel: formatCompactDate(appealDue),
           relativeLabel:
             daysLeft < 0
-              ? `${Math.abs(daysLeft)} days past deadline!`
+              ? `${countDays(-daysLeft)} past deadline!`
               : daysLeft === 0
                 ? 'Due TODAY'
-                : `${daysLeft} days remaining${adjusted ? ' (weekend adjusted)' : ''}`,
+                : `${countDays(daysLeft)} remaining${adjusted ? ' (weekend adjusted)' : ''}`,
           detail: `Based on Determination Date ${formatCompactDate(detDate)}. Appeals must be filed by this date${adjusted ? ' (extended to next business day)' : ''}. If your notice prints a different deadline, follow the notice.`,
           status: daysLeft < 0 ? 'overdue' : 'deadline',
           anchorKind: 'determination',
@@ -535,7 +582,7 @@ function buildTimeline(
             : 'Printed on your notice',
           detail: statePack.appealDays
             ? `Add ${statePack.appealDays} calendar days to the Determination Date printed on your notice.`
-            : 'We don’t have a verified appeal window for this state. Use the deadline printed on your determination notice, and act quickly: some states allow as few as 8 days.',
+            : 'We don’t have a verified appeal window for this state. Use the deadline printed on your determination notice, and act quickly: West Virginia, for example, allows only 8 days.',
           status: 'deadline',
           anchorKind: 'determination',
         },
@@ -548,8 +595,12 @@ function buildTimeline(
 
   milestones.push({
     id: 'ms-ongoing-cert',
-    title: `Ongoing ${statePack.certificationCadence === 'biweekly' ? 'Biweekly' : 'Weekly'} Certifications`,
-    dateLabel: statePack.firstCertification ? 'Every Sunday–Monday' : 'On your state’s schedule',
+    title: ['Ongoing', CADENCE_NAMES[statePack.certificationCadence ?? 'unknown'], 'Certifications']
+      .filter(Boolean)
+      .join(' '),
+    dateLabel: statePack.certificationWindow
+      ? 'Every week, Sunday to Saturday'
+      : 'On your state’s schedule',
     relativeLabel: 'Recurring',
     detail: 'Keep certifying while waiting for review, severance clearance, or an appeal hearing.',
     status: 'ongoing',
@@ -627,7 +678,7 @@ function buildPhoneKit(
   if (intake.claimStage === 'reopen_or_additional') {
     summaryLines.push({
       label: 'Filing Status',
-      value: 'Reopen existing claim / file additional claim',
+      value: 'Reopening an existing claim',
     })
   }
   if (intake.needsBackdate !== 'no') {
@@ -709,7 +760,7 @@ function buildPhoneKit(
   }
   if (intake.overpaymentStatus !== 'none') {
     scriptPoints.push(
-      `"I have an existing overpayment balance and want to confirm my exact balance, whether it is fault or non-fault, how weekly offsets/penalty weeks apply, and if a waiver or payment plan applies."`,
+      `"I have an existing overpayment balance and want to confirm my exact balance, whether it is fault or non-fault, how weekly offsets/penalty weeks apply, and what my options are for paying it back."`,
     )
   }
   if (intake.receivingSeverance !== 'none') {
@@ -803,9 +854,11 @@ function resolveDueDate(
   spec: DueDateSpec,
   ctx: EvaluationContext,
   statePack: StateRulePack,
-): { date: Date; daysLeft: number } | null {
-  const { intake, today, filing } = ctx
+): { date: Date; daysLeft: number; isOpenNow: boolean; mustWait: boolean } | null {
+  const { intake, today, firstFilingDay, filing } = ctx
   let date: Date | null = null
+  let isOpenNow = false
+  let mustWait = false
 
   switch (spec.from) {
     case 'lastDayWorked': {
@@ -814,9 +867,10 @@ function resolveDueDate(
       break
     }
     case 'thisClaimWeek': {
+      mustWait = daysBetween(today, firstFilingDay) > 0
       const target = addDays(today, spec.offsetDays)
       const saturday = addDays(getClaimWeekStart(today), 6)
-      date = target > saturday ? saturday : target
+      date = mustWait ? firstFilingDay : target > saturday ? saturday : target
       break
     }
     case 'claimFiled':
@@ -825,9 +879,12 @@ function resolveDueDate(
         date = addDays(filing.date, spec.offsetDays)
       }
       break
-    case 'nextCertification':
-      date = resolveNextCertification(ctx, statePack)?.date ?? null
+    case 'nextCertification': {
+      const next = resolveNextCertification(ctx, statePack)
+      isOpenNow = next?.isOpen ?? false
+      date = next && (next.isOpen ? next.closes : next.opens)
       break
+    }
     case 'determinationDate': {
       const determined = parseLocalDate(intake.determinationDate)
       if (determined) {
@@ -836,7 +893,7 @@ function resolveDueDate(
       break
     }
   }
-  return date && { date, daysLeft: daysBetween(today, date) }
+  return date && { date, daysLeft: daysBetween(today, date), isOpenNow, mustWait }
 }
 
 export function evaluateClaimPlan(
@@ -847,13 +904,15 @@ export function evaluateClaimPlan(
   const intake = dropBadDates(fillSkipped(answers), today)
   const routing = evaluateRouting(intake, overrideState)
   const statePack = getStatePack(routing.recommendedState)
-  const filing = resolveFiling(intake, today)
+  const firstFilingDay = getFirstFilingDay(intake, statePack, today)
+  const filing = resolveFiling(intake, today, firstFilingDay)
   const baseYear = computeStandardBaseYear(filing.date ?? today)
   const anchorDate = parseLocalDate(intake.lastDayWorked) ?? today
 
   const ctx: EvaluationContext = {
     intake,
     today,
+    firstFilingDay,
     filing,
     anchorDate,
     routing,
@@ -874,6 +933,8 @@ export function evaluateClaimPlan(
         dueName: rule.dueDate?.label ?? null,
         isDeadline: Boolean(rule.dueDate?.isDeadline),
         recurs: rule.dueDate?.from === 'nextCertification',
+        isOpenNow: due?.isOpenNow ?? false,
+        mustWait: due?.mustWait ?? false,
         deadlineOnNotice,
       }
     })

@@ -14,19 +14,9 @@ const COMMON_TERMS: GlossaryTerm[] = [
     meaning: 'The 52 weeks your claim lasts, starting the week you apply.',
   },
   {
-    term: 'Additional claim',
-    pattern: /additional claim/i,
-    meaning: 'Adds a new job loss to a claim you opened in the last 12 months.',
-  },
-  {
     term: 'Determination',
     pattern: /\bdeterminations?\b/i,
     meaning: 'The agency’s written decision about your claim.',
-  },
-  {
-    term: 'Adjudication',
-    pattern: /\badjudicat/i,
-    meaning: 'The agency’s review of the facts before it decides if you qualify.',
   },
   {
     term: 'Backdating',

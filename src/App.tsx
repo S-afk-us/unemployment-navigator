@@ -3,9 +3,11 @@ import { ActionPlanView } from './components/ActionPlanView'
 import { ConfirmDialog, type Confirmation } from './components/ConfirmDialog'
 import { Header, type AppView } from './components/Header'
 import { IntakeWizard } from './components/IntakeWizard'
+import { RemindersPanel } from './components/RemindersPanel'
 import { RulesExplorerView } from './components/RulesExplorerView'
 import { WelcomeView } from './components/WelcomeView'
 import { evaluateClaimPlan, normalizeIntakeForFilingState } from './rules/engine'
+import { getReminders } from './rules/reminders'
 import { isAnswered, type ClaimIntake, type PersistedState, type StateCode } from './types/claim'
 import {
   cameFrom,
@@ -16,13 +18,16 @@ import {
   type IntakeTarget,
   type Screen,
 } from './utils/screens'
+import { deletePlanPdf } from './utils/planPdf'
+import { isPhoneApp, SAVED_PLACE } from './utils/platform'
 import {
   clearPersistedState,
   createEmptyState,
   hasSavedAnswers,
-  loadPersistedState,
   savePersistedState,
 } from './utils/storage'
+import { useReminders } from './utils/useReminders'
+import { useToday } from './utils/useToday'
 
 const SCREEN_TITLES: Record<AppView, string> = {
   welcome: 'ClaimPath — Unemployment Filing Guide',
@@ -41,8 +46,8 @@ function focusQuestion(field: IntakeTarget) {
   ;(input ?? label)?.focus({ preventScroll: true })
 }
 
-export function App() {
-  const [persisted, setPersisted] = useState<PersistedState>(() => loadPersistedState())
+export function App({ saved }: { saved: PersistedState }) {
+  const [persisted, setPersisted] = useState<PersistedState>(saved)
   // After a refresh, the browser still knows which screen this was.
   const [screen, setScreen] = useState<Screen>(
     () =>
@@ -89,20 +94,23 @@ export function App() {
     mainRef.current?.querySelector<HTMLElement>('h1[tabindex]')?.focus({ preventScroll: true })
   }, [screen])
 
+  // Only touch the saved copy after a change. If it couldn't be read when the app opened, it may
+  // still be fine, and clearing it here would lose the person's answers.
+  const lastStored = useRef(persisted)
   useEffect(() => {
-    if (hasSavedAnswers(persisted)) {
-      savePersistedState(persisted)
-    } else {
-      clearPersistedState()
-    }
+    if (lastStored.current === persisted) return
+    lastStored.current = persisted
+    if (hasSavedAnswers(persisted)) void savePersistedState(persisted)
+    else void clearPersistedState()
   }, [persisted])
 
+  const today = useToday()
   const plan = useMemo(
     () =>
       isAnswered(persisted.intake)
-        ? evaluateClaimPlan(persisted.intake, persisted.preferredFilingStateOverride)
+        ? evaluateClaimPlan(persisted.intake, persisted.preferredFilingStateOverride, today)
         : null,
-    [persisted.intake, persisted.preferredFilingStateOverride],
+    [persisted.intake, persisted.preferredFilingStateOverride, today],
   )
 
   const hasSavedData = hasSavedAnswers(persisted)
@@ -124,6 +132,18 @@ export function App() {
   }
 
   const showView = (view: AppView) => showScreen({ view, step: 0 })
+
+  const reminders = useMemo(
+    () => (plan ? getReminders(plan, persisted.completedActionIds) : []),
+    [plan, persisted.completedActionIds],
+  )
+  const { problem, askPermission } = useReminders(persisted.remindersOn, reminders, () => {
+    if (!persisted.hasCompletedIntake) return
+    setConfirmation(null)
+    showView('plan')
+  })
+  const setRemindersOn = (remindersOn: boolean) =>
+    setPersisted((prev) => ({ ...prev, remindersOn }))
 
   /** Opens the form, at one question if we know which one is needed. */
   const openIntake = (target?: IntakeTarget) =>
@@ -173,13 +193,14 @@ export function App() {
         preferredFilingStateOverride: null,
         lastSavedAt: new Date().toISOString(),
         hasCompletedIntake: true,
+        remindersOn: false,
       })
       showView('plan')
     }
     if (!hasSavedData) return openSample()
     setConfirmation({
       title: 'Replace your answers with this example?',
-      body: 'This clears the answers and checked-off steps saved in this browser. You can’t undo it.',
+      body: `This clears the answers and checked-off steps saved ${SAVED_PLACE}. You can’t undo it.`,
       confirmLabel: 'Open the example',
       onConfirm: openSample,
     })
@@ -216,10 +237,11 @@ export function App() {
   const handleClearAll = (nextView: 'welcome' | 'intake') => {
     setConfirmation({
       title: 'Clear your answers and start over?',
-      body: 'This clears the answers and checked-off steps saved in this browser. You can’t undo it.',
+      body: `This clears the answers and checked-off steps saved ${SAVED_PLACE}. You can’t undo it.`,
       confirmLabel: 'Clear everything',
       onConfirm: () => {
-        clearPersistedState()
+        void clearPersistedState()
+        void deletePlanPdf()
         setResetCounter((c) => c + 1)
         setPersisted(createEmptyState())
         if (nextView === 'intake') return openIntake()
@@ -238,7 +260,7 @@ export function App() {
           e.preventDefault()
           mainRef.current?.focus()
         }}
-        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-3 focus:z-40 focus:rounded-lg focus:bg-navy-700 focus:px-4 focus:py-2.5 focus:text-base focus:font-semibold focus:text-white"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-[calc(env(safe-area-inset-top)+0.75rem)] focus:z-40 focus:rounded-lg focus:bg-navy-700 focus:px-4 focus:py-2.5 focus:text-base focus:font-semibold focus:text-white"
       >
         Skip to the main content
       </a>
@@ -254,7 +276,7 @@ export function App() {
         onResetAll={() => handleClearAll('welcome')}
       />
 
-      <main id="main" ref={mainRef} tabIndex={-1} className="flex-1 focus:outline-none">
+      <main id="main" ref={mainRef} tabIndex={-1} className="safe-x flex-1 focus:outline-none">
         {activeView === 'welcome' && (
           <WelcomeView
             hasSavedPlan={persisted.hasCompletedIntake}
@@ -283,6 +305,7 @@ export function App() {
         {activeView === 'plan' && plan && (
           <ActionPlanView
             plan={plan}
+            today={today}
             intake={persisted.intake}
             completedActionIds={persisted.completedActionIds}
             checkedDocumentIds={persisted.checkedDocumentIds}
@@ -291,20 +314,34 @@ export function App() {
             onOverrideFilingState={handleOverrideFilingState}
             onEditIntake={openIntake}
             onResetAll={() => handleClearAll('welcome')}
+            remindersPanel={
+              isPhoneApp && (
+                <RemindersPanel
+                  plan={plan}
+                  reminders={reminders}
+                  isOn={persisted.remindersOn}
+                  problem={problem}
+                  onTurnOn={async () => {
+                    if (await askPermission()) setRemindersOn(true)
+                  }}
+                  onTurnOff={() => setRemindersOn(false)}
+                />
+              )
+            }
           />
         )}
 
-        {activeView === 'rules' && <RulesExplorerView />}
+        {activeView === 'rules' && <RulesExplorerView today={today} />}
       </main>
 
-      <footer className="no-print mt-12 border-t border-slate-200 bg-white">
+      <footer className="no-print safe-x safe-bottom mt-12 border-t border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-5 text-sm text-slate-600 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <p>
             <strong className="font-semibold text-navy-900">ClaimPath</strong> — Independent
             unemployment filing guide. Not affiliated with PA L&amp;I or any government agency.
           </p>
           <div className="flex items-center justify-between gap-4">
-            <p>Your answers stay in this browser.</p>
+            <p>Your answers stay {SAVED_PLACE}.</p>
             {hasSavedData && (
               <button
                 type="button"

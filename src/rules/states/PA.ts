@@ -1,69 +1,15 @@
 import { hasDecision, isDischargeReason } from '../../types/claim'
-import type { EvaluationContext, SeveranceThreshold, SourceCitation, StateRulePack } from '../schema'
-
-const PA_SOURCES = {
-  contact: {
-    label: 'PA L&I — Contact Unemployment Compensation',
-    url: 'https://www.pa.gov/agencies/dli/contact-the-pennsylvania-department-of-labor---industry/contact-unemployment-compensation.html',
-    verifiedDate: '2026-12',
-    topic: 'Contact & phone lines',
-  },
-  apply: {
-    label: 'PA.gov — Apply for Unemployment Compensation Benefits',
-    url: 'https://www.pa.gov/services/dli/apply-for-unemployment-compensation-benefits.html',
-    verifiedDate: '2026-12',
-    topic: 'Filing & language services',
-  },
-  weeklyCert: {
-    label: 'PA.gov — File a Weekly UC Certification',
-    url: 'https://www.pa.gov/services/dli/file-a-weekly-unemployment-compensation-certification.html',
-    verifiedDate: '2026-12',
-    topic: 'Weekly certifications',
-  },
-  severance: {
-    label: 'PA L&I — Severance & Pension Pay Deductions FAQs',
-    url: 'https://www.pa.gov/agencies/dli/resources/for-claimants-workers/benefits-information/using-the-uc-system/claimant-faqs/severance-pension-pay-deductions-faqs.html',
-    verifiedDate: '2026-12',
-    topic: 'Severance & pension rules',
-  },
-  overview: {
-    label: 'PA L&I — Unemployment Compensation Programs & Handbook',
-    url: 'https://www.pa.gov/agencies/dli/programs-services/unemployment',
-    verifiedDate: '2026-12',
-    topic: 'Eligibility, appeals & overpayments',
-  },
-  vacation: {
-    label: 'PA L&I — UC Benefits & Vacation/PTO Rules',
-    url: 'https://www.pa.gov/agencies/dli/programs-services/unemployment/for-employers/uc-benefits',
-    verifiedDate: '2026-12',
-    topic: 'Vacation / PTO payouts',
-  },
-  creditWeeks: {
-    label: 'PA UC — Credit Weeks Definition',
-    url: 'https://uc.pa.gov/faq/Employer/Pages/Credit-Weeks.aspx',
-    verifiedDate: '2026-12',
-    topic: 'Base year & credit weeks',
-  },
-  careerLink: {
-    label: 'PA CareerLink® — Official Workforce Portal',
-    url: 'https://www.pacareerlink.pa.gov',
-    verifiedDate: '2026-12',
-    topic: 'Work-search & 30-day registration',
-  },
-  dolLocalization: {
-    label: 'U.S. Dept. of Labor — UIPL 20-04 (Where to File)',
-    url: 'https://www.dol.gov/agencies/eta/advisories/unemployment-insurance-program-letter-no-20-04',
-    verifiedDate: '2026-12',
-    topic: 'Interstate & remote-work rules',
-  },
-} satisfies Record<string, SourceCitation>
-
-// Contact numbers. Source, checked 2026-12-28:
-// https://www.pa.gov/agencies/dli/contact-the-pennsylvania-department-of-labor---industry/contact-unemployment-compensation.html
-const HELPLINE = '1-888-313-7284'
-const PAT_LINE = '1-888-255-4728'
-const VIRTUAL_ASSISTANT = '1-833-755-0882'
-const SPANISH_CERTIFICATION_LINE = '1-877-888-8104'
+import type { EvaluationContext, SeveranceThreshold, StateRulePack } from '../schema'
+import {
+  HELPLINE,
+  PA_SOURCES,
+  PAT_LINE,
+  SPANISH_CERTIFICATION_LINE,
+  UC_EMAIL,
+  VIRTUAL_ASSISTANT,
+  VISIT_LINE,
+} from './PA.sources'
+import { PA_TROUBLES } from './PA.troubles'
 
 /**
  * Severance above 40% of PA's average annual wage is deducted. PA resets the figure every
@@ -90,6 +36,12 @@ function beforeDecision({ intake }: EvaluationContext): boolean {
   return !hasDecision(intake.claimStage)
 }
 
+// https://www.pa.gov/agencies/dli/resources/for-claimants-workers/benefits-information/using-the-uc-system/claimant-faqs/filing-for-unemployment-compensation-faqs (checked 2026-12-30)
+const WORK_PAPERS =
+  'PA requires clear pictures of the front and back of your Social Security card and work authorization within 14 days. Without them, you can’t get benefits. This includes naturalized citizens.'
+const WORK_PAPERS_PLACES =
+  'Email them to greencard@pa.gov, with your first and last name as the subject. Or mail copies to 651 Boas Street, Central Office, Room 625, Attn: Jen M., Harrisburg, PA 17121.'
+
 export const PA_RULE_PACK: StateRulePack = {
   code: 'PA',
   name: 'Pennsylvania',
@@ -98,11 +50,11 @@ export const PA_RULE_PACK: StateRulePack = {
   agencyShortName: 'PA UC',
   officialPortalUrl: 'https://benefits.uc.pa.gov',
   portalName: 'PA UC Benefits Portal',
-  handbookUrl: 'https://www.pa.gov/agencies/dli/programs-services/unemployment',
+  handbookUrl: PA_SOURCES.handbook.url,
   helplinePhone: HELPLINE,
   helplineHours: 'Mon–Fri, 8:00 AM – 4:00 PM ET',
-  automatedPhoneLabel: 'PAT (Pennsylvania Automated Telephone) — Weekly Certifications',
-  automatedPhone: `${PAT_LINE} (24/7 automated line)`,
+  automatedPhoneLabel: 'PAT (Pennsylvania Teleclaims) — Weekly Certifications',
+  automatedPhone: `${PAT_LINE} (24/7, PIN needed)`,
   virtualAssistantPhone: VIRTUAL_ASSISTANT,
   spanishCertificationPhone: SPANISH_CERTIFICATION_LINE,
   workforcePortalName: 'PA CareerLink®',
@@ -114,8 +66,17 @@ export const PA_RULE_PACK: StateRulePack = {
   boardAppealDays: 21,
   courtAppealDays: 30,
   workforceRegistrationDays: 30,
-  // https://www.pa.gov/services/dli/file-a-weekly-unemployment-compensation-certification.html
-  firstCertification: 'second_sunday_after_filing',
+  // PA's own pages disagree (checked 2026-12-30). The handbook (UCP-1, page 9) says someone who files
+  // on Monday the 3rd certifies from Sunday the 9th until 11 PM on Saturday the 15th. The weekly
+  // certification page says "typically the second Sunday." We go by the earlier one, because being
+  // told the later date could cost someone a week.
+  certificationWindow: {
+    closes: '11 PM on Saturday',
+    firstNote:
+      'Go by the date on your confirmation. PA’s handbook says you can file from the first Sunday after you apply, but one PA web page says it’s typically the second. If you aren’t sure, try the first one.',
+  },
+  // https://www.pa.gov/agencies/dli/departments-offices/workers-and-employers/office-of-unemployment-compensation/important-information
+  waitAfterFullWeek: true,
   workSearchStartWeek: 3,
   timelineActionIds: {
     registration: 'pa-register-careerlink',
@@ -123,7 +84,7 @@ export const PA_RULE_PACK: StateRulePack = {
   },
   getSeveranceThreshold,
   workSearchSummary:
-    'Starting week 3 of your claim, complete 2 job applications + 1 work search activity per week (reduced if working part-time; waived with a written recall date). Keep records for 2 years.',
+    'Starting in week 3 of your claim, do 2 job applications + 1 work search activity every week. You’re excused if you have a written recall date, or get work through a union hiring hall. Keep records for 2 years.',
   severanceSummary:
     'Only severance above Pennsylvania’s annual threshold (40% of the statewide average annual wage) is deducted week-by-week. Still file right away so your claim year starts.',
   baseYearRuleSummary:
@@ -136,6 +97,13 @@ export const PA_RULE_PACK: StateRulePack = {
       term: 'Credit week',
       pattern: /credit weeks?/i,
       meaning: 'A Sunday–Saturday week when you earned at least $116.',
+    },
+    {
+      // https://www.pa.gov/agencies/dli/resources/for-claimants-workers/benefits-information/benefit-guide/partial-benefit-credit
+      term: 'Partial benefit credit',
+      pattern: /partial benefit credit/i,
+      meaning:
+        '30% of your weekly benefit rate. You can earn up to this much in a week before it lowers your payment.',
     },
     {
       term: 'Fact-finding',
@@ -156,7 +124,7 @@ export const PA_RULE_PACK: StateRulePack = {
     {
       term: 'Necessitous and compelling',
       pattern: /necessitous and compelling/i,
-      meaning: 'A reason serious enough that a reasonable person would have quit too.',
+      meaning: 'A real, serious reason that left you no other choice but to quit.',
     },
   ],
   actionRules: [
@@ -167,7 +135,7 @@ export const PA_RULE_PACK: StateRulePack = {
       priority: 'critical',
       title: 'File your initial PA UC claim online',
       summary:
-        'Submit your initial application on the official PA UC Benefits Portal right away — even if you are receiving severance or expect a separation review.',
+        'Submit your initial application on the official PA UC Benefits Portal, even if you are receiving severance or expect a separation review.',
       whyItMatters:
         'PA starts your claim week on the Sunday of the week you apply. Waiting to apply can mean losing weeks of eligibility you cannot backdate easily.',
       timingLabel: 'Do first — this week',
@@ -178,35 +146,38 @@ export const PA_RULE_PACK: StateRulePack = {
       },
       source: PA_SOURCES.apply,
       substeps: [
-        'Create or sign in with your PA Keystone ID login on benefits.uc.pa.gov (use an email you check every day).',
+        'Did you work this week? If you worked about 80% or more of your usual hours, wait until Sunday to apply. If you apply too early, PA will deny your first week.',
+        'Create an account on benefits.uc.pa.gov, or sign in if you have one. Use an email you check every day. This login is separate from the Keystone ID you’ll use for PA CareerLink®.',
         'Have your Social Security Number, driver’s license/state ID, last 18 months of employer names/addresses/dates, and bank routing + account numbers ready to enter on the official state site ONLY.',
         'If you worked for multiple employers or in another state in the last 18 months, report every single one so PA can route wages accurately.',
-        'Save your confirmation number and download/print the confirmation PDF before closing the browser.',
+        'Print or save the confirmation page before you close the browser. It shows when to file your first weekly certification, and PA emails you a copy.',
       ],
+      troubles: PA_TROUBLES.fileOnline,
       appliesWhen: ({ intake }) => intake.claimStage === 'not_yet',
     },
     {
       id: 'pa-reopen-or-additional-claim',
       category: 'file_online',
       priority: 'critical',
-      title: 'Reopen your existing PA UC claim or file an Additional Claim',
+      title: 'Reopen your existing PA UC claim',
       summary:
-        'Sign in to your existing benefits.uc.pa.gov account (do NOT create a new Keystone ID) to reopen an inactive claim or report a new separation inside your current benefit year.',
+        'Sign in to your existing benefits.uc.pa.gov account (do NOT create a second one) and reopen your claim. It’s the same step whether you stopped filing or found work and then lost that job too.',
       whyItMatters:
-        'Reopening or filing an additional claim ties back to your active benefit year and avoids duplicate-account delays. Filing this week ensures the current Sunday–Saturday claim week is captured.',
+        'A reopened claim starts on the Sunday of the week you reopen it. If you wait, you can miss a week of benefits and have to ask PA to backdate it.',
       timingLabel: 'Do first — this week',
       dueDate: { from: 'thisClaimWeek', offsetDays: 2, label: 'Target reopen date' },
       officialLink: {
-        label: 'Reopen / File Additional on PA UC Portal',
+        label: 'Reopen on PA UC Portal',
         url: 'https://benefits.uc.pa.gov',
       },
+      source: PA_SOURCES.reopenPage,
       substeps: [
         'Check your Benefit Year Ending (BYE) date on your dashboard first — if your benefit year already ended, you’ll need to file a brand-new initial claim instead.',
-        'Choose "Reopen Claim" if you stopped filing weekly certifications with no new job separation (e.g., missed weeks or temporary pause).',
-        'Choose "Additional Claim" if you went back to work during this benefit year and had a NEW layoff, discharge, quit, or cut in hours.',
-        'Have your new employer’s name, address, FEIN, start/last day worked, and gross earnings ready if filing an additional claim.',
-        'Save your confirmation number and resume weekly certifications immediately.',
+        'Reopen during the first week you’re out of work. If you worked about 80% or more of your usual hours this week, wait until Sunday.',
+        'If you’ve worked since you last filed, have that employer’s name, address, FEIN, your first and last day, and your gross pay ready.',
+        'Save your confirmation page. You can file your first weekly certification the following Sunday, not the same week you reopen.',
       ],
+      troubles: PA_TROUBLES.reopen,
       appliesWhen: ({ intake }) => intake.claimStage === 'reopen_or_additional',
     },
     {
@@ -229,13 +200,14 @@ export const PA_RULE_PACK: StateRulePack = {
         label: 'Go to PA CareerLink® (pacareerlink.pa.gov)',
         url: 'https://www.pacareerlink.pa.gov',
       },
-      source: PA_SOURCES.careerLink,
+      source: PA_SOURCES.workSearchFaq,
       substeps: [
         'Live outside PA? If you commute into Pennsylvania for work, register here. If the area where you’ll look for work is outside Pennsylvania, register with that state’s employment service instead, within the same 30 days.',
-        'Create an account on pacareerlink.pa.gov using the same legal name and email linked to your UC claim.',
+        'Create an account on pacareerlink.pa.gov using the same legal name and mailing address as your UC claim.',
         'Complete the full registration profile — not just creating a login — and post or upload a current resume.',
         'Take a screenshot or print your PA CareerLink® registration confirmation for your records.',
       ],
+      troubles: PA_TROUBLES.careerLink,
       appliesWhen: ({ intake }) =>
         intake.claimStage !== 'appealing' && !intake.expectingWrittenRecall,
     },
@@ -245,7 +217,7 @@ export const PA_RULE_PACK: StateRulePack = {
       priority: 'recommended',
       title: 'Set up Direct Deposit (or confirm debit card choice)',
       summary:
-        'Choose direct deposit inside your PA UC portal dashboard (Form UC-310) so approved weekly payments arrive faster without waiting for a mailed debit card.',
+        'Choose direct deposit on your PA UC dashboard. Once it’s set up, payments reach your bank 1 or 2 business days after PA processes them. Form UC-310 is the paper way to do it, and takes about a week.',
       whyItMatters:
         'Direct deposit avoids mail delays and card activation steps. Only enter bank routing/account numbers inside the official benefits.uc.pa.gov site.',
       timingLabel: 'Right after initial claim',
@@ -254,11 +226,13 @@ export const PA_RULE_PACK: StateRulePack = {
         label: 'Manage Payment Method on PA UC Portal',
         url: 'https://benefits.uc.pa.gov',
       },
+      source: PA_SOURCES.directDeposit,
       substeps: [
-        'Sign in to benefits.uc.pa.gov and open Payment Preferences / Direct Deposit.',
+        'Sign in to benefits.uc.pa.gov and update the payment method on your dashboard.',
         'Double-check your routing and account numbers before submitting — typos delay payments.',
         'Note: payments still only start after eligibility is approved and your unpaid waiting week is cleared.',
       ],
+      troubles: PA_TROUBLES.directDeposit,
       appliesWhen: ({ intake }) =>
         intake.prefersDirectDeposit !== 'debit_card' && intake.claimStage !== 'appealing',
     },
@@ -282,6 +256,8 @@ export const PA_RULE_PACK: StateRulePack = {
         'Ask the portal or UC representative whether a Combined Wage Claim in PA or in another work state produces the strongest claim.',
         'Remember: never file two separate active regular unemployment claims in two states for the same weeks.',
       ],
+      source: PA_SOURCES.filingFaq,
+      troubles: PA_TROUBLES.combinedWages,
       appliesWhen: ({ routing }) => routing.recommendCombinedWageClaim,
     },
 
@@ -294,16 +270,18 @@ export const PA_RULE_PACK: StateRulePack = {
       summary:
         'After filing, PA sends Form UC-44F showing your base-year wages, credit weeks, Weekly Benefit Rate, and maximum benefit amount.',
       whyItMatters:
-        'Errors in reported wages or missing employers happen frequently (especially with multiple jobs or out-of-state work). You only have 21 calendar days from the mailing date to appeal wrong wage numbers.',
-      timingLabel: 'Watch mail & portal (1–2 weeks after filing)',
-      dueDate: { from: 'claimFiled', offsetDays: 14, label: 'Expect it by about' },
+        'This form decides if you’ve earned enough and how much you’d get. If a job or some wages are missing, you only have 21 calendar days from the date on the form to protest it.',
+      timingLabel: 'Watch mail & portal (usually within a week of filing)',
+      dueDate: { from: 'claimFiled', offsetDays: 7, label: 'Expect it by about' },
       formCode: 'UC-44F',
+      source: PA_SOURCES.eligibility,
       substeps: [
         'Compare every quarter’s wages against your W-2s and final pay stubs.',
         'Verify your employer name(s) and count of credit weeks (PA generally requires 18+ credit weeks).',
-        'If you see an employer notice labeled UC-44FR (Request for Relief from Charges), don’t panic — that is the employer side contesting charges; still answer any follow-up questionnaires promptly.',
-        'If any wages are missing or wrong, gather your pay stubs/W-2s and appeal or submit a wage investigation within 21 calendar days.',
+        'If you hear about a Form UC-44FR, that one goes to employers. It’s about what your employer pays, so you don’t need to do anything with it.',
+        'If any wages are missing or wrong, gather your pay stubs/W-2s and file a wage protest or an appeal within 21 calendar days.',
       ],
+      troubles: PA_TROUBLES.wageDecision,
       appliesWhen: ({ intake }) =>
         intake.claimStage === 'not_yet' || intake.claimStage === 'initial_submitted',
     },
@@ -313,17 +291,20 @@ export const PA_RULE_PACK: StateRulePack = {
       priority: 'high',
       title: 'Prepare your written separation timeline & facts',
       summary:
-        'Because your leaving reason isn’t a straightforward lack-of-work layoff, PA UC will likely send a fact-finding questionnaire asking for your side of the story.',
+        'Because you weren’t simply laid off for lack of work, expect fact-finding: PA UC may call you for an interview or send a questionnaire, to get your side of the story.',
       whyItMatters:
-        'Delays and denials often happen when claimants answer questionnaires vaguely, miss the deadline, or leave out dates/supporting proof. Clear, factual, consistent statements make adjudication faster.',
-      timingLabel: 'Prepare now before questionnaires arrive',
+        'This is your chance to give your side before PA decides. Vague or late answers can hurt your case, so have your dates and proof ready.',
+      timingLabel: 'Prepare now, before PA contacts you',
       formCode: 'Fact-Finding Questionnaire',
+      source: PA_SOURCES.eligibility,
       substeps: [
         'Write a short, neutral chronological timeline with exact dates (start date, key incidents/warnings/meetings, last day worked).',
         intakeNoteQuitOrFired(),
         'Save relevant emails, HR messages, schedules, performance reviews, doctor’s notes, or texts — convert them to PDF so you can upload them if requested.',
         'Check your UC portal message center and physical mail every 2–3 days so you don’t miss a fact-finding deadline.',
+        'If PA schedules a phone interview, be free at that time. If something serious comes up, call right away and ask for another time.',
       ],
+      troubles: PA_TROUBLES.separation,
       appliesWhen: ({ intake }) =>
         isDischargeReason(intake.separationReason) ||
         [
@@ -341,13 +322,14 @@ export const PA_RULE_PACK: StateRulePack = {
       summary:
         'Download or bookmark the official PA Unemployment Compensation Handbook for rules on partial work earnings, vacation/severance pay, and appeals.',
       whyItMatters:
-        'Official determinations frequently cite UCP-1 rules. Knowing your reporting duties upfront helps prevent accidental overpayments.',
+        'It’s PA’s own guide to what you have to report each week. Knowing that now helps you avoid being paid too much and having to pay it back.',
       timingLabel: 'Anytime this week',
       formCode: 'UCP-1',
       officialLink: {
-        label: 'PA Department of Labor & Industry — UC Resources',
-        url: 'https://www.pa.gov/agencies/dli/programs-services/unemployment',
+        label: 'Open the PA UC Handbook (PDF)',
+        url: PA_SOURCES.handbook.url,
       },
+      troubles: PA_TROUBLES.handbook,
       appliesWhen: () => true,
     },
     {
@@ -366,6 +348,7 @@ export const PA_RULE_PACK: StateRulePack = {
         'Check whether any portion is labeled separately as unused PTO/vacation pay vs. severance.',
         'Have your normal weekly gross wage or recent pay stubs handy for PA’s allocation calculation.',
       ],
+      troubles: PA_TROUBLES.severance,
       appliesWhen: ({ intake }) => intake.receivingSeverance !== 'none',
     },
     {
@@ -376,14 +359,16 @@ export const PA_RULE_PACK: StateRulePack = {
       summary:
         'Federal civilian (UCFE) and ex-servicemember (UCX) claims require extra separation forms that private-sector W-2 claims don’t.',
       whyItMatters:
-        'Missing these forms is the #1 reason federal and military unemployment claims get stuck waiting for wage verification.',
+        'PA can’t see federal or military pay right away. These papers help it work out what you’re owed sooner.',
       timingLabel: 'Before filing or immediately after',
       formCode: 'SF-8 / SF-50 / DD-214',
       substeps: [
-        'Federal civilian employees (UCFE): gather Standard Form 8 (SF-8) and Standard Form 50 (SF-50) plus recent LES/W-2.',
-        'Ex-servicemembers (UCX): gather your DD-214 Member 4 copy (must show character of service and dates).',
-        'Upload requested forms inside benefits.uc.pa.gov as soon as prompted.',
+        'Apply right away, even if you don’t have every form yet, and file every week.',
+        `Federal civilian employees (UCFE): gather your SF-8, your SF-50, your W-2 and your pay stubs from the last 15 months you worked. Upload them to your claim, or email them to ${UC_EMAIL}.`,
+        'Ex-servicemembers (UCX): be in Pennsylvania when you apply. Mail a copy of your DD-214 Member 4 (keep the original) to Federal Programs Unit, Room 604, 651 Boas St., Harrisburg, PA 17121-0044. Or fax it to 717-772-0378.',
       ],
+      source: PA_SOURCES.federalPrograms,
+      troubles: PA_TROUBLES.federalMilitary,
       appliesWhen: ({ intake }) =>
         intake.employmentType === 'federal' || intake.employmentType === 'military',
     },
@@ -397,7 +382,7 @@ export const PA_RULE_PACK: StateRulePack = {
       summary:
         'You do NOT have to call just to start a straightforward claim (online is faster). Call if you need help with multi-state wages, missing employer FEIN, an unresolved issue, or identity verification.',
       whyItMatters:
-        'Reaching a live representative clears wage discrepancies, interstate routing questions, and portal lockouts much faster than waiting passively.',
+        'A representative can look at your claim, tell you what’s holding it up, and say what to send. If you just wait, you may not find out that something is missing.',
       timingLabel: 'Only if needed (call early in the week/morning)',
       phoneInfo: {
         label: 'PA UC Service Center Helpline',
@@ -411,6 +396,7 @@ export const PA_RULE_PACK: StateRulePack = {
         'Ask: "Is there any open issue or missing document preventing my claim from moving forward?"',
         'Ask for the representative’s name/ID, date, time, and confirmation or ticket number — write it down.',
       ],
+      troubles: PA_TROUBLES.callServiceCenter,
       appliesWhen: ({ intake, routing }) =>
         routing.isInterstate ||
         intake.feinStatus === 'no_unsure' ||
@@ -428,16 +414,19 @@ export const PA_RULE_PACK: StateRulePack = {
       id: 'pa-careerlink-direct-phone',
       category: 'phone_appointment',
       priority: 'recommended',
-      title: 'Tip: Use a local PA CareerLink® office for help or direct UC phone access',
+      title: 'Tip: Get help in person at a PA CareerLink® office',
       summary:
-        'If you get busy signals on the helpline, lack a printer/scanner, or want free resume help, visit your county’s PA CareerLink® center in person.',
+        'PA UC staff meet people face to face at PA CareerLink® offices. The service is called UC Connect. Book a time first, instead of just showing up.',
       whyItMatters:
-        'Many local PA CareerLink® offices offer free computers/scanners and dedicated courtesy phones or scheduling options to help resolve UC issues.',
+        'It’s a way to talk to someone about your own claim if you can’t get through by phone, or you’d rather not do this online. The offices also help with job searches for free.',
       timingLabel: 'Optional — helpful if stuck online or by phone',
+      phoneInfo: { label: 'Book a visit with PA UC staff', number: VISIT_LINE },
+      source: PA_SOURCES.contact,
       officialLink: {
         label: 'Find Your Local PA CareerLink® Office',
         url: 'https://www.pacareerlink.pa.gov',
       },
+      troubles: PA_TROUBLES.careerLinkOffice,
       appliesWhen: () => true,
     },
 
@@ -448,27 +437,29 @@ export const PA_RULE_PACK: StateRulePack = {
       priority: 'critical',
       title: 'File your weekly certification every single week',
       summary:
-        'Pennsylvania uses WEEKLY certifications (not biweekly). Each claim week runs Sunday through Saturday — certify starting the Sunday after that week ends online, or call PAT (Pennsylvania Automated Telephone) at 1-888-255-4728 if you don’t want to file online.',
+        `Each claim week runs Sunday through Saturday. File for it any time from the next day, Sunday, until 11 PM that Saturday. File online, or call PAT (Pennsylvania Teleclaims) at ${PAT_LINE}.`,
       whyItMatters:
         'Even if your claim is still pending review or in an unpaid waiting week, keep filing every week! If you stop certifying while waiting and get approved later, you won’t be paid for weeks you skipped.',
-      timingLabel: 'Every Sunday–Monday going forward',
+      timingLabel: 'Every week, from Sunday to 11 PM Saturday',
       dueDate: { from: 'nextCertification', offsetDays: 0, label: 'Next weekly certification' },
       officialLink: {
         label: 'File Weekly Certification Online',
         url: 'https://benefits.uc.pa.gov',
       },
       phoneInfo: {
-        label: 'PAT (Pennsylvania Automated Telephone)',
+        label: 'PAT (Pennsylvania Teleclaims)',
         number: PAT_LINE,
-        hours: '24/7 automated phone filing (if you prefer not to file online)',
+        hours: '24/7 automated phone filing. You need a PIN.',
       },
-      source: PA_SOURCES.weeklyCert,
+      source: PA_SOURCES.handbook,
       substeps: [
-        'Choose your method: file online at benefits.uc.pa.gov, OR call PAT (Pennsylvania Automated Telephone) at 1-888-255-4728 (available 24/7) if you don’t want to file online.',
+        `File online at benefits.uc.pa.gov if you can, because PA says it’s fastest. To use the PAT phone line instead, first get a PIN by calling ${HELPLINE}.`,
+        'Try to file on Sunday or Monday. That leaves time to fix a problem before 11 PM on Saturday.',
         'Report GROSS earnings (before taxes) for the week you actually WORKED — not the week you were paid.',
         'Always answer honestly whether you were able and available for suitable work.',
         'Keep certifying every week while waiting for a separation decision, severance clearance, or appeal hearing.',
       ],
+      troubles: PA_TROUBLES.weeklyCertification,
       appliesWhen: () => true,
     },
     {
@@ -477,16 +468,20 @@ export const PA_RULE_PACK: StateRulePack = {
       priority: 'high',
       title: 'Start & keep a Weekly Work Search Log (keep for 2 years)',
       summary:
-        'Beginning in week 3 of your benefit year, complete 2 job applications + 1 work search activity per week (reduced if you work part-time).',
+        'Beginning in week 3 of your benefit year, complete 2 job applications + 1 work search activity every week.',
       whyItMatters:
         'You don’t mail the log every week, but PA L&I can audit your claim and ask for proof up to 2 years later. Missing records can trigger an overpayment.',
       timingLabel: 'Starts Week 3 of your claim',
+      source: PA_SOURCES.workSearchRule,
       substeps: [
         'Log each job application: date, employer name, contact info/website, job title, how you applied, and outcome.',
         'Log 1 qualifying work search activity (job fair, networking, PA CareerLink® workshop, resume posting, civil service test — or a 3rd job application).',
-        'A formal job interview counts in place of an application or work search activity.',
-        'Store your log safely (digital spreadsheet or printed folder) for 2 full years.',
+        'A job interview counts in place of an application or work search activity.',
+        'Working part time? In a week when you earn more than your partial benefit credit, 1 application is enough.',
+        'You’re excused from work searches if you get your jobs through a union hiring hall and are in good standing. You still have to register with PA CareerLink®.',
+        'Store your log safely (digital spreadsheet or printed folder) for 2 years from the start of your claim.',
       ],
+      troubles: PA_TROUBLES.workSearch,
       appliesWhen: ({ intake }) => !intake.expectingWrittenRecall,
     },
     {
@@ -495,14 +490,17 @@ export const PA_RULE_PACK: StateRulePack = {
       priority: 'recommended',
       title: 'Keep written proof of your expected recall / return-to-work date',
       summary:
-        'Because you expect to be recalled, PA may waive work search requirements ONLY if your employer gave you a written return-to-work date (typically within a qualifying period).',
+        'You don’t have to search for work or register with PA CareerLink® if you were laid off for lack of work and your employer gave you a specific return date in writing.',
       whyItMatters:
-        'If you assume you are waived without proper written confirmation, you could lose eligibility for failing to complete weekly work searches.',
+        'This stops once the date passes or is cancelled. Without a date in writing, you aren’t excused at all, and you could lose benefits for the weeks you didn’t search.',
       timingLabel: 'Keep handy for verification',
+      source: PA_SOURCES.workSearchFaq,
       substeps: [
-        'Save the letter or email showing your employer’s expected recall date.',
-        'Confirm on your PA UC portal whether your work-search requirement is marked waived — if not, continue completing 2 applications + 1 activity.',
+        'Keep a copy of the letter or email that shows the date. PA requires you to have it.',
+        `Tell PA UC your return date: ${HELPLINE}.`,
+        'If the date passes or is cancelled, start your work searches the next week and register with PA CareerLink®.',
       ],
+      troubles: PA_TROUBLES.recall,
       appliesWhen: ({ intake }) => intake.expectingWrittenRecall,
     },
 
@@ -527,13 +525,15 @@ export const PA_RULE_PACK: StateRulePack = {
         label: 'File Appeal on PA UC Benefits Portal',
         url: 'https://benefits.uc.pa.gov',
       },
-      source: PA_SOURCES.overview,
+      source: PA_SOURCES.appealToReferee,
       substeps: [
+        'Your notice lists the last day you can appeal. Go by that date if it’s different from ours.',
         'Check the exact "Determination Date" / "Mailing Date" printed on the notice — NOT the day it arrived in your mailbox.',
         'In your appeal statement, state simply that you disagree with the determination and why (keep it factual and concise).',
         'IMPORTANT: Keep filing your weekly certifications every week while waiting for your Referee hearing!',
         'If you disagree with the Referee decision later, you also have 21 calendar days to appeal to the UC Board of Review (and 30 days after that to Commonwealth Court).',
       ],
+      troubles: PA_TROUBLES.appeal,
       appliesWhen: ({ intake }) => hasDecision(intake.claimStage),
     },
     {
@@ -548,9 +548,10 @@ export const PA_RULE_PACK: StateRulePack = {
       timingLabel: 'Before scheduled hearing date',
       substeps: [
         'Read your Notice of Hearing carefully — note whether the hearing is by telephone or in person, and the exact call-in instructions.',
-        'Make copies of all documents you want the Referee to review and follow the notice’s deadline to send them to the Referee office (and employer if listed).',
+        'Make copies of all documents you want the Referee to review and send them to the Referee office by the deadline on the notice. For a phone hearing, that’s at least 5 days before.',
         'Line up any firsthand witnesses if relevant and test your phone signal 15 minutes early.',
       ],
+      troubles: PA_TROUBLES.hearing,
       appliesWhen: ({ intake }) => intake.claimStage === 'appealing',
     },
     {
@@ -559,10 +560,11 @@ export const PA_RULE_PACK: StateRulePack = {
       priority: 'high',
       title: 'Request backdating directly through PA UC (and write down your reason)',
       summary:
-        'You typically cannot backdate a claim or missed week automatically online. File for the current week right away, then contact the PA UC Service Center (or reply via portal message) to request backdating to your earlier week.',
+        'You typically cannot backdate a claim or missed week automatically online. File for the current week right away, then call or email the PA UC Service Center to request backdating to your earlier week.',
       whyItMatters:
-        'Pennsylvania requires a qualifying reason ("good cause") to grant backdating — and waiting longer reduces the chance your request is approved.',
+        'PA only backdates claims in a few situations, usually when it wasn’t your fault that you filed late. Its rules also limit how far back you can go, so ask soon.',
       timingLabel: 'As soon as possible (don’t wait)',
+      source: PA_SOURCES.filingFaq,
       phoneInfo: {
         label: 'PA UC Service Center Helpline',
         number: HELPLINE,
@@ -572,35 +574,38 @@ export const PA_RULE_PACK: StateRulePack = {
         'Submit your claim for the CURRENT week first so you don’t lose any more time while waiting for backdating review.',
         'Write down the exact Sunday–Saturday week(s) you want backdated and the exact reason you could not file on time.',
         'Save any proof of what prevented you from filing (screenshots of portal errors, phone call logs, doctor’s notes, or HR emails).',
-        'Call the PA UC Service Center or use your portal message center to ask for a backdating request — write down the rep’s name and confirmation number.',
+        `Call the PA UC Service Center and write down the rep’s name. Or email ${UC_EMAIL} with “Back Date Request” as the subject, and give the exact date and your reason. Send only one email, because extra ones slow it down.`,
       ],
       phoneScript: [
         'State clearly: "I’m calling to request backdating for my PA UC claim to the week starting [date]."',
         'Give the specific reason you couldn’t file earlier (e.g., portal error, couldn’t get through on the phone, illness, or misleading separation info) and offer to send proof.',
         'Confirm whether any separate determination will be mailed and keep certifying current weeks while waiting.',
       ],
+      troubles: PA_TROUBLES.backdate,
       appliesWhen: ({ intake }) => intake.needsBackdate === 'yes',
     },
     {
       id: 'pa-check-overpayment',
       category: 'follow_up_appeal',
       priority: 'high',
-      title: 'Check your overpayment balance, classification & waiver options',
+      title: 'Check your overpayment balance and what type it is',
       summary:
-        'Review your existing overpayment notice on benefits.uc.pa.gov to confirm whether it is classified as non-fault, fault, or fraud — and whether a waiver request or payment plan applies.',
+        'Review your existing overpayment notice on benefits.uc.pa.gov to confirm whether it is classified as non-fault, fault, or fraud. That decides how PA collects it.',
       whyItMatters:
-        'PA offsets active weekly benefit payments toward open overpayments (up to 1/3 for non-fault; up to 100% plus potential penalty weeks for fault/fraud). Knowing the exact balance prevents surprises.',
+        'PA can take money out of your weekly payments to pay it back. If it wasn’t your fault, that’s up to 1/3 of your weekly benefit rate, or all of it at once if you owe $99 or less. If it was your fault, PA also adds interest, and that 1/3 limit doesn’t apply.',
       timingLabel: 'Check right away (before or while filing)',
+      source: PA_SOURCES.overpayments,
       officialLink: {
         label: 'View Overpayment Details on PA UC Portal',
         url: 'https://benefits.uc.pa.gov',
       },
       substeps: [
-        'Sign in to benefits.uc.pa.gov and open the Overpayment / Determinations section to check the remaining balance and exact classification.',
-        'If the overpayment is non-fault and repayment would cause financial hardship, check if you qualify to submit a waiver request.',
-        'If you already agreed to a payment plan, ask PA UC how weekly benefit offsets interact with scheduled payments.',
-        'Still file and certify every eligible week — even if a week is offset to $0, it pays down your balance faster.',
+        'Sign in to benefits.uc.pa.gov and look for your overpayment. Check how much is left and which type it is. If you can’t find it, call PA UC.',
+        'If your notice says “non-fault non-recoupable,” PA won’t take it out of your future payments.',
+        'You can pay part or all of it online at any time. PA has no formal payment plans, and no waivers for regular state benefits.',
+        'Still file every week you’re eligible. Money PA holds back for the overpayment lowers what you owe.',
       ],
+      troubles: PA_TROUBLES.overpayment,
       appliesWhen: ({ intake }) => intake.overpaymentStatus !== 'none',
     },
     {
@@ -609,11 +614,13 @@ export const PA_RULE_PACK: StateRulePack = {
       priority: 'recommended',
       title: 'Decide whether to withhold 10% federal tax from benefits',
       summary:
-        'Unemployment benefits are federally taxable income. You can elect 10% federal withholding on your portal (PA state income tax generally does not apply to regular PA UC).',
+        'You owe federal income tax on unemployment benefits. You can have 10% withheld by choosing it on your PA UC dashboard. Pennsylvania doesn’t tax these benefits. If you live in another state, check that state’s rules.',
       whyItMatters:
         'Withholding now helps avoid a surprise tax bill next spring when you receive Form 1099-G.',
       timingLabel: 'Optional — inside portal settings',
       formCode: '1099-G',
+      source: PA_SOURCES.stateTax,
+      troubles: PA_TROUBLES.taxes,
       appliesWhen: () => true,
     },
   ],
@@ -633,8 +640,9 @@ export const PA_RULE_PACK: StateRulePack = {
       severity: 'positive',
       title: 'Partial unemployment may apply if your hours were cut',
       detail:
-        'In PA, you can collect partial UC benefits if your hours/earnings dropped significantly through no fault of your own and your weekly gross earnings are below your partial benefit credit threshold.',
-      tip: 'Always report your GROSS wages for the week worked — never net take-home pay.',
+        'You can work part time and still get some benefits. Each week, PA adds your weekly benefit rate and your partial benefit credit, then subtracts what you earned before taxes. You’re paid what’s left, up to your weekly benefit rate.',
+      tip: 'Report your GROSS wages (before taxes) for the Sunday–Saturday week you did the work, not the week you were paid.',
+      source: PA_SOURCES.partialBenefits,
       appliesWhen: ({ intake }) =>
         intake.separationReason === 'reduced_hours' || intake.currentlyWorkingPartTime,
     },
@@ -645,6 +653,7 @@ export const PA_RULE_PACK: StateRulePack = {
       detail:
         'In PA discharge cases, the employer generally bears the burden of proving "willful misconduct" (intentional rule violation or deliberate disregard). Never skip filing just because you were discharged.',
       tip: 'Be calm, factual, and specific about exact dates, any prior warnings, and your side of events.',
+      source: PA_SOURCES.eligibility,
       appliesWhen: ({ intake }) => isDischargeReason(intake.separationReason),
     },
     {
@@ -670,8 +679,9 @@ export const PA_RULE_PACK: StateRulePack = {
       severity: 'caution',
       title: 'PA Drug / Alcohol Test separation rules',
       detail:
-        'Pennsylvania UC Law has a dedicated section for failed or refused workplace drug/alcohol tests. The employer generally must show an established substance abuse policy and that the test complied with that policy.',
-      tip: 'Keep a copy of the testing policy, chain-of-custody/results paperwork, and any relevant prescription documentation.',
+        'PA denies benefits if you failed or refused a workplace drug or alcohol test, unless you can show that the test was unlawful, broke a union agreement, or was wrong.',
+      tip: 'Keep a copy of the testing policy, your test results, any union agreement, and papers for any prescriptions.',
+      source: PA_SOURCES.eligibility,
       appliesWhen: ({ intake }) => intake.separationReason === 'fired_drug_test',
     },
     {
@@ -679,8 +689,9 @@ export const PA_RULE_PACK: StateRulePack = {
       severity: 'positive',
       title: 'Performance / "Not a Good Fit" is often NOT willful misconduct',
       detail:
-        'Under PA UC law, struggling to meet quotas, making honest mistakes, or simply not being a good fit — despite working to the best of your ability — generally does NOT count as disqualifying willful misconduct.',
+        'Under PA UC law, struggling to meet quotas, making honest mistakes, or simply not being a good fit — despite working to the best of your ability — generally does NOT count as disqualifying willful misconduct. It can count if your employer shows that you were able to do the work, but didn’t, even after warnings.',
       tip: 'Be ready to explain clearly that you performed the job to the best of your ability and note any lack of training or warnings.',
+      source: PA_SOURCES.eligibility,
       appliesWhen: ({ intake }) =>
         intake.separationReason === 'fired_unsatisfactory_performance' ||
         intake.separationReason === 'fired_not_good_fit',
@@ -717,7 +728,7 @@ export const PA_RULE_PACK: StateRulePack = {
       severity: 'info',
       title: 'Discharge — Unknown Reason (file now, ask in writing)',
       detail:
-        'Even if your employer didn’t tell you why you were let go, you can and should file right away. The employer must explain the reason to PA UC during adjudication.',
+        'Even if your employer didn’t tell you why you were let go, you can and should file right away. PA UC will ask your employer for the reason, and you can give your side.',
       tip: 'Send a brief, polite email to HR asking for your written separation reason and keep a copy of their reply (or non-reply).',
       appliesWhen: ({ intake }) => intake.separationReason === 'fired_unknown_reason',
     },
@@ -728,6 +739,7 @@ export const PA_RULE_PACK: StateRulePack = {
       detail:
         'If you resigned, PA requires the claimant to show a "necessitous and compelling" reason and that you took reasonable steps to preserve your job (such as notifying HR/management) before quitting.',
       tip: 'Save all written complaints, HR emails, pay-cut notices, schedules, or medical advice showing why you had no reasonable alternative.',
+      source: PA_SOURCES.eligibility,
       appliesWhen: ({ intake }) =>
         intake.separationReason === 'quit_work_conditions' ||
         intake.separationReason === 'quit_personal' ||
@@ -798,26 +810,39 @@ export const PA_RULE_PACK: StateRulePack = {
       severity: 'info',
       title: 'School / educational employee "Reasonable Assurance" rule',
       detail:
-        'If you work for a school, university, or bus/cafeteria contractor serving schools and have "reasonable assurance" of returning after a scheduled break (summer/winter), you may not be eligible during that break.',
-      tip: 'Keep any official notice showing whether your position is actually terminated vs. continuing next term.',
+        'If you work for a school or university and have "reasonable assurance" that you’ll be back after a break, you usually can’t get benefits for that break. This rule doesn’t apply if you work for an outside company, such as a bus or cafeteria contractor.',
+      tip: 'If you work for a contractor, answer “No” when PA asks about reasonable assurance. Do tell PA if your employer gave you a return date. If you work for the school itself, keep any notice about whether your job continues next term.',
+      source: PA_SOURCES.claimTiming,
       appliesWhen: ({ intake }) => intake.workedForSchool,
     },
     {
       id: 'pa-flag-pension',
       severity: 'info',
-      title: 'Pension, retirement, or Workers’ Comp reporting',
+      title: 'How a pension affects your benefits',
       detail:
-        'Certain employer-funded pensions/retirement distributions and Workers’ Compensation payments can affect weekly PA UC amounts and must be disclosed on your application.',
-      tip: 'Be ready to share whether the employer contributed 100% vs. part of the pension plan.',
-      appliesWhen: ({ intake }) => intake.receivingPension || intake.receivingWorkersComp,
+        'PA can deduct a pension from an employer in your base year. It takes 100% of the weekly amount if your employer paid for all of it, or 50% if you paid in too. Social Security and Railroad Retirement aren’t deducted.',
+      tip: 'If you take a lump sum, PA doesn’t deduct it if you move it into an IRA or another eligible retirement plan within 60 days.',
+      source: PA_SOURCES.eligibility,
+      appliesWhen: ({ intake }) => intake.receivingPension,
+    },
+    {
+      id: 'pa-flag-workers-comp',
+      severity: 'info',
+      title: 'Tell PA about your Workers’ Compensation',
+      detail:
+        'Answer PA’s questions about these payments when you apply. You also have to be able to work, and available for it, in every week you claim.',
+      tip: 'Were you hurt at work, and does your Form UC-44F say you didn’t earn enough? Appeal by its deadline, and ask PA to use the year before your injury instead.',
+      source: PA_SOURCES.eligibility,
+      appliesWhen: ({ intake }) => intake.receivingWorkersComp,
     },
     {
       id: 'pa-flag-backdate',
       severity: 'caution',
       title: 'Backdating requires approval — file for this week first',
       detail:
-        'In Pennsylvania, backdating is NOT automatic. PA UC generally only approves backdating when there was a qualifying reason beyond your control (such as a documented system issue, serious illness, or misleading employer/agency guidance). Simply waiting, forgetting, or assuming you didn’t qualify is typically denied.',
+        'Backdating is NOT automatic. PA’s rules only allow it for certain reasons, such as your own illness, a serious illness or death in your immediate family, a mistake by PA UC, or its website failing on the last day you could file. Forgetting, or not knowing the rules, isn’t on the list.',
       tip: 'Always file your claim for the current week immediately — even while requesting backdating — so you stop losing additional weeks. Save any screenshots, phone logs, or notes that prove why you filed late.',
+      source: PA_SOURCES.lateFiling,
       appliesWhen: ({ intake }) => intake.needsBackdate !== 'no',
     },
     {
@@ -825,17 +850,19 @@ export const PA_RULE_PACK: StateRulePack = {
       severity: 'caution',
       title: 'Existing overpayment will affect how PA pays your weekly benefits',
       detail:
-        'In PA, a non-fault overpayment is generally recouped by offsetting up to 1/3 (33.3%) of each eligible weekly benefit payment. A fault or fraud overpayment can offset up to 100% of weekly payments and may include penalty weeks that must be served before cash payments resume.',
-      tip: 'Don’t skip filing or weekly certifications: eligible offset weeks still reduce your balance (and serve any required penalty weeks). Check if you are eligible to request an overpayment waiver for non-fault balances.',
+        'If it wasn’t your fault, PA takes up to 1/3 of your weekly benefit rate each week, or all of it at once if you owe $99 or less. If it was your fault, that limit doesn’t apply, and PA adds interest. Lying on a claim can also bring penalty weeks, when you’re paid nothing and your balance doesn’t go down.',
+      tip: 'Keep filing your weekly certifications. You have to file a week for it to pay down what you owe, or to count as a penalty week. If you think the overpayment is wrong, appeal by the deadline on the notice.',
+      source: PA_SOURCES.overpayments,
       appliesWhen: ({ intake }) => intake.overpaymentStatus !== 'none',
     },
     {
-      id: 'pa-flag-reopen-vs-additional',
+      id: 'pa-flag-reopen-or-new',
       severity: 'info',
-      title: 'Reopen Claim vs. Additional Claim vs. New Benefit Year',
+      title: 'Should you reopen your claim, or file a new one?',
       detail:
-        'Use Reopen when you have an active benefit year and simply stopped certifying without a new job separation. Use Additional if you returned to work and separated again (or had hours cut) within the same 52-week benefit year. If your Benefit Year Ending (BYE) date has passed, file a new initial claim.',
-      tip: 'Good news: you generally do NOT have to serve a second unpaid waiting week when reopening or filing an additional claim inside the same benefit year.',
+        'Reopen it if your 52-week benefit year hasn’t ended. That’s true even if you’ve had another job since then and lost it. If your benefit year has ended, file a new claim instead.',
+      tip: 'You only have one unpaid waiting week in each benefit year. If you’ve already had yours, you won’t have another when you reopen.',
+      source: PA_SOURCES.reopenPage,
       appliesWhen: ({ intake }) => intake.claimStage === 'reopen_or_additional',
     },
     {
@@ -853,7 +880,7 @@ export const PA_RULE_PACK: StateRulePack = {
       id: 'doc-determination-notice',
       label: 'Notice of Determination & mailing envelope',
       whyNeeded: 'Shows the exact Determination Date that starts your 21-day appeal clock.',
-      whereToFind: 'PA UC portal "Correspondence" tab or mail.',
+      whereToFind: 'Your mail, or your messages on the PA UC portal.',
       requirement: 'essential',
       appliesWhen: ({ intake }) => hasDecision(intake.claimStage),
     },
@@ -876,7 +903,7 @@ export const PA_RULE_PACK: StateRulePack = {
     {
       id: 'doc-gov-id',
       label: 'Government-issued photo ID',
-      whyNeeded: 'Identity verification on the PA UC portal (ID.me / Keystone ID).',
+      whyNeeded: 'Proves who you are when PA UC sends you to ID.me.',
       whereToFind: 'PA driver’s license, state ID card, or passport.',
       requirement: 'essential',
       appliesWhen: beforeDecision,
@@ -891,17 +918,17 @@ export const PA_RULE_PACK: StateRulePack = {
     },
     {
       id: 'doc-work-auth',
-      label: 'Employment Authorization / Alien Registration info',
-      whyNeeded: 'PA verifies legal work authorization during your base year and benefit year.',
-      whereToFind: 'EAD card, green card, or visa documentation.',
+      label: 'Social Security card and work authorization papers (front and back)',
+      whyNeeded: WORK_PAPERS,
+      whereToFind: WORK_PAPERS_PLACES,
       requirement: 'essential',
       appliesWhen: (ctx) => beforeDecision(ctx) && ctx.intake.workAuthorization === 'work_authorized',
     },
     {
       id: 'doc-work-auth-if-needed',
       label: 'Work authorization papers, if you aren’t a U.S. citizen',
-      whyNeeded: 'PA verifies legal work authorization during your base year and benefit year.',
-      whereToFind: 'EAD card, green card, or visa documentation.',
+      whyNeeded: WORK_PAPERS,
+      whereToFind: WORK_PAPERS_PLACES,
       requirement: 'if_applicable',
       appliesWhen: (ctx) => beforeDecision(ctx) && ctx.intake.workAuthorization === 'unsure',
     },
@@ -932,7 +959,7 @@ export const PA_RULE_PACK: StateRulePack = {
     {
       id: 'doc-bank-info',
       label: 'Bank routing & account numbers (for official site only)',
-      whyNeeded: 'Fastest way to receive weekly payments via direct deposit (UC-310).',
+      whyNeeded: 'You need these to set up direct deposit, so you don’t have to wait for a debit card.',
       whereToFind: 'Checkbook or online banking app (do NOT enter here).',
       requirement: 'helpful',
       appliesWhen: (ctx) =>
@@ -941,7 +968,7 @@ export const PA_RULE_PACK: StateRulePack = {
     {
       id: 'doc-separation-letter',
       label: 'Termination / layoff notice or written recall letter',
-      whyNeeded: 'Documents your separation date and reason clearly for adjudication.',
+      whyNeeded: 'Shows PA when and why the job ended, or when you’re due back.',
       whereToFind: 'HR exit email or physical separation packet.',
       requirement: 'if_applicable',
       appliesWhen: ({ intake }) =>
@@ -967,7 +994,7 @@ export const PA_RULE_PACK: StateRulePack = {
     },
     {
       id: 'doc-fed-mil',
-      label: 'SF-8 & SF-50 (federal) or DD-214 Member 4 (military)',
+      label: 'SF-8, SF-50, W-2 & pay stubs (federal) or DD-214 Member 4 (military)',
       whyNeeded: 'Required to locate federal (UCFE) or military (UCX) wage records.',
       whereToFind: 'Agency HR exit packet / eOPF / milConnect.',
       requirement: 'essential',
