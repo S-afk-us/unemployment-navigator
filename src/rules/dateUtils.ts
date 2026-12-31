@@ -71,6 +71,11 @@ export function daysBetween(from: Date, to: Date): number {
   return Math.round((b - a) / (1000 * 60 * 60 * 24))
 }
 
+/** "1 day" or "5 days". */
+export function countDays(days: number): string {
+  return days === 1 ? '1 day' : `${days} days`
+}
+
 function quarterInfo(year: number, q: number): { label: string; start: string; end: string } {
   const ranges: Record<number, { start: string; end: string }> = {
     1: { start: `Jan 1, ${year}`, end: `Mar 31, ${year}` },

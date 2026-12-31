@@ -31,7 +31,7 @@ export interface RoutingInfo {
 export interface FilingInfo {
   /** `date_needed`: the claim is filed, but the user hasn't told us when. */
   status: 'not_filed' | 'filed' | 'date_needed'
-  /** The filing date, or today if they haven't filed yet. Null when it's needed. */
+  /** The filing date, or the first day to apply if they haven't filed yet. Null when it's needed. */
   date: Date | null
 }
 
@@ -52,6 +52,8 @@ export interface GlossaryTerm {
 export interface EvaluationContext {
   intake: CompleteIntake
   today: Date
+  /** The first day to apply or reopen. Usually today. */
+  firstFilingDay: Date
   filing: FilingInfo
   anchorDate: Date
   routing: RoutingInfo
@@ -60,8 +62,10 @@ export interface EvaluationContext {
 
 export interface DueDateSpec {
   /**
-   * `thisClaimWeek` counts from today but never runs past Saturday, because filing
-   * after Saturday costs the user a week. `claimFiled` counts from the filing date.
+   * `thisClaimWeek` counts from today but never runs past Saturday, because filing after it costs
+   * the user a week. If it's too early to apply, it's the first day they can.
+   * `claimFiled` counts from the filing date.
+   * `nextCertification` is the day it opens, or once it's open, the last day to file it.
    */
   from: 'lastDayWorked' | 'thisClaimWeek' | 'claimFiled' | 'nextCertification' | 'determinationDate'
   offsetDays: number
@@ -77,6 +81,15 @@ export interface SourceCitation {
   verifiedDate: string
   /** Optional topic grouping on the State Rules page. */
   topic?: string
+}
+
+/** Something that can go wrong with a step, and how to get back on track. */
+export interface Trouble {
+  /** What the person would say happened, in a few words. */
+  problem: string
+  /** What to do now, starting with the first thing to do. */
+  fix: string
+  source?: SourceCitation
 }
 
 export interface ActionRule {
@@ -100,6 +113,8 @@ export interface ActionRule {
   formCode?: string
   substeps?: string[]
   phoneScript?: string[]
+  /** Every step needs this, so nobody gets stuck without a way forward. */
+  troubles: Trouble[]
   source?: SourceCitation
   appliesWhen: (ctx: EvaluationContext) => boolean
 }
@@ -123,6 +138,15 @@ export interface DocumentRule {
   appliesWhen: (ctx: EvaluationContext) => boolean
 }
 
+/** Something out of the ordinary that changes what people should do, such as an outage. */
+export interface ServiceAlert {
+  title: string
+  detail: string
+  source: SourceCitation
+  /** The state can't take new claims, so telling people to file now would be wrong. */
+  newClaimsPaused?: boolean
+}
+
 export interface StateRulePack {
   code: StateCode
   name: string
@@ -140,13 +164,21 @@ export interface StateRulePack {
   spanishCertificationPhone?: string
   workforcePortalName?: string
   workforcePortalUrl?: string
-  waitingWeek: boolean
-  certificationCadence: 'weekly' | 'biweekly'
+  /** Omit if it depends on the state. */
+  waitingWeek?: boolean
+  /** Omit if it depends on the state. */
+  certificationCadence?: 'weekly' | 'biweekly'
   appealDays?: number
   /** Whether an appeal deadline on a weekend moves to the next business day. */
   appealRollsToBusinessDay?: boolean
-  /** When the first certification is due. Omit if we haven't verified the state's rule. */
-  firstCertification?: 'second_sunday_after_filing'
+  /**
+   * For states where each week's certification opens the next Sunday and closes that Saturday,
+   * starting the Sunday after someone files. Omit if we haven't verified the state's rule.
+   */
+  certificationWindow?: { closes: string; firstNote: string }
+  /** Applying in a week when you worked about full time gets the claim's first week denied. */
+  waitAfterFullWeek?: boolean
+  serviceAlert?: ServiceAlert
   /** Benefit-year week in which work searches start. Omit if not verified. */
   workSearchStartWeek?: number
   /** Checklist items that match timeline milestones, so ticking one off updates both. */
@@ -178,6 +210,10 @@ export interface ResolvedAction extends Omit<ActionRule, 'appliesWhen' | 'dueDat
   isDeadline: boolean
   /** Comes around again, so checking it off once doesn't finish it. */
   recurs: boolean
+  /** A certification that can be filed now, so its date is the last day to file it. */
+  isOpenNow: boolean
+  /** Doing it before its date would hurt their claim. */
+  mustWait: boolean
   /** Has a strict deadline that we can't work out, so the person has to read it off their notice. */
   deadlineOnNotice: boolean
 }

@@ -211,4 +211,6 @@ export interface PersistedState {
   preferredFilingStateOverride: StateCode | null
   lastSavedAt: string | null
   hasCompletedIntake: boolean
+  /** Whether the person asked for phone alerts. Always false on the website. */
+  remindersOn: boolean
 }

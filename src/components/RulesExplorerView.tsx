@@ -1,9 +1,12 @@
 import { useState } from 'react'
 import { CheckCircle2, ExternalLink, Phone } from 'lucide-react'
+import { formatMonth } from '../rules/freshness'
 import { getGlossary } from '../rules/glossary'
 import { STATE_REGISTRY } from '../rules/states/registry'
 import type { ActionCategory, ActionPriority, StateCode } from '../types/claim'
+import { OutOfDateNotice } from './OutOfDateNotice'
 import { PhoneText } from './PhoneText'
+import { ServiceAlertNotice } from './ServiceAlertNotice'
 
 const CATEGORY_NAMES: Record<ActionCategory, string> = {
   file_online: 'File Online',
@@ -20,16 +23,7 @@ const PRIORITY_NAMES: Record<ActionPriority, string> = {
   conditional: 'If needed',
 }
 
-/** Turns "2026-12" into "December 2026". */
-function formatMonth(yearMonth: string): string {
-  const [year, month] = yearMonth.split('-').map(Number)
-  return new Date(year, month - 1, 1).toLocaleDateString('en-US', {
-    month: 'long',
-    year: 'numeric',
-  })
-}
-
-export function RulesExplorerView() {
+export function RulesExplorerView({ today }: { today: Date }) {
   const [selectedCode, setSelectedCode] = useState<StateCode>('PA')
   const packs = Object.values(STATE_REGISTRY).filter((p) => p.code !== 'OTHER')
   const active = STATE_REGISTRY[selectedCode]
@@ -75,6 +69,9 @@ export function RulesExplorerView() {
         </div>
       </div>
 
+      <ServiceAlertNotice alert={active.serviceAlert} />
+      <OutOfDateNotice statePack={active} today={today} />
+
       {/* Active state details */}
       <div className="mt-6 grid gap-6 lg:grid-cols-12">
         <div className="lg:col-span-4">
@@ -85,11 +82,23 @@ export function RulesExplorerView() {
             <dl className="mt-4 space-y-2.5 border-t border-slate-100 pt-4 text-sm">
               <div className="flex justify-between gap-2">
                 <dt className="text-slate-500">How often you certify</dt>
-                <dd className="font-semibold capitalize text-navy-900">{active.certificationCadence}</dd>
+                <dd className="text-right font-semibold text-navy-900">
+                  {active.certificationCadence === undefined
+                    ? 'Depends on the state'
+                    : active.certificationCadence === 'weekly'
+                      ? 'Weekly'
+                      : 'Every 2 weeks'}
+                </dd>
               </div>
               <div className="flex justify-between gap-2">
                 <dt className="text-slate-500">Unpaid waiting week</dt>
-                <dd className="font-semibold text-navy-900">{active.waitingWeek ? 'Yes' : 'No'}</dd>
+                <dd className="text-right font-semibold text-navy-900">
+                  {active.waitingWeek === undefined
+                    ? 'Depends on the state'
+                    : active.waitingWeek
+                      ? 'Yes'
+                      : 'No'}
+                </dd>
               </div>
               {active.workforceRegistrationDays && (
                 <div className="flex justify-between gap-2">

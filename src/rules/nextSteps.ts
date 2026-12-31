@@ -1,3 +1,4 @@
+import { countDays } from './dateUtils'
 import type { ResolvedAction } from './schema'
 
 /**
@@ -26,9 +27,12 @@ export function describeDue(action: ResolvedAction): string {
   const { dueInDays, computedDueDate } = action
   if (action.deadlineOnNotice) return 'Check your notice for the deadline today'
   if (dueInDays === null) return action.timingLabel
+  if (action.mustWait) return `Wait until ${computedDueDate}`
+  if (action.isOpenNow) return `Open now. File it by Saturday (${computedDueDate})`
   if (dueInDays < 0) {
-    const days = Math.abs(dueInDays)
-    return `Deadline passed ${days} ${days === 1 ? 'day' : 'days'} ago (${computedDueDate})`
+    // A date we only expect something by, such as a letter, isn't a deadline anyone can miss.
+    if (!action.isDeadline) return `${action.dueName} ${computedDueDate}`
+    return `Deadline passed ${countDays(-dueInDays)} ago (${computedDueDate})`
   }
   if (action.isDeadline) return `Due ${inDays(dueInDays)} (${computedDueDate})`
   if (action.recurs) return `Opens ${inDays(dueInDays)} (${computedDueDate})`

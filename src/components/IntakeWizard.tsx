@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { findDateProblems, type DateField } from '../rules/dateChecks'
 import { getClaimWeekStart, parseLocalDate, toIsoDate } from '../rules/dateUtils'
+import { getFirstFilingDay } from '../rules/filingDay'
 import { getDefaultFilingState } from '../rules/engine'
 import { getStatePack, STATE_OPTIONS } from '../rules/states/registry'
 import {
@@ -26,6 +27,7 @@ import {
   type SeparationReason,
   type StateCode,
 } from '../types/claim'
+import { SAVED_PLACE } from '../utils/platform'
 import { FIELD_STEP, type IntakeTarget } from '../utils/screens'
 
 interface IntakeWizardProps {
@@ -188,7 +190,7 @@ const STAGE_OPTIONS: Array<{ value: ClaimStage; label: string; hint: string }> =
   { value: 'not_yet', label: 'Haven’t filed yet', hint: 'Starting from scratch' },
   {
     value: 'reopen_or_additional',
-    label: 'Need to reopen my claim or file an additional',
+    label: 'Need to reopen a claim',
     hint: 'Already have a claim from the last 12 months',
   },
   { value: 'initial_submitted', label: 'Filed my claim', hint: 'Waiting for a decision or first payment' },
@@ -265,7 +267,9 @@ export function IntakeWizard({
   const today = new Date()
   const filedDate = intake.claimStage === 'not_yet' ? null : parseLocalDate(intake.claimFiledDate)
   const filingState = getStatePack(getDefaultFilingState(intake))
-  const claimWeekStart = getClaimWeekStart(filedDate ?? today)
+  const claimWeekStart = getClaimWeekStart(
+    filedDate ?? getFirstFilingDay(intake, filingState, today),
+  )
   const severance = filingState.getSeveranceThreshold?.(claimWeekStart)
 
   const update = <K extends keyof ClaimIntake>(field: K, value: ClaimIntake[K]) => {
@@ -337,7 +341,7 @@ export function IntakeWizard({
       <div className="mb-5 flex items-center gap-2.5 rounded-xl border border-teal-200 bg-teal-50 px-4 py-2.5 text-sm text-teal-900">
         <ShieldCheck className="h-4 w-4 shrink-0 text-teal-700" aria-hidden="true" />
         <span>
-          <strong>Privacy-first:</strong> Everything saves locally in your browser. Please do{' '}
+          <strong>Privacy-first:</strong> Everything saves locally {SAVED_PLACE}. Please do{' '}
           <strong>not</strong> enter your SSN, bank numbers, or passwords.
         </span>
       </div>
@@ -512,8 +516,8 @@ export function IntakeWizard({
                   className="mt-2 w-full rounded-xl border border-slate-300 bg-white min-h-11 px-3.5 py-2.5 text-base text-slate-900 focus:border-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-200"
                 >
                   <option value="">Choose an answer</option>
-                  <option value="citizen">U.S. Citizen</option>
-                  <option value="work_authorized">Authorized non-citizen (EAD / Green Card / Visa)</option>
+                  <option value="citizen">U.S. citizen since birth</option>
+                  <option value="work_authorized">Naturalized citizen, or authorized to work (EAD / Green Card / Visa)</option>
                   <option value="unsure">Prefer not to say / unsure</option>
                 </select>
               </div>
@@ -646,9 +650,9 @@ export function IntakeWizard({
             <div className="grid gap-5 sm:grid-cols-2">
               <div>
                 <label htmlFor="field-weeksWorkedInBaseYear" className="block text-base font-semibold text-slate-800">
-                  About how many weeks did you work in the last 15 months?
+                  About how many weeks did you work in the past year or so?
                 </label>
-                <p id="field-weeksWorkedInBaseYear-hint" className="mt-0.5 text-sm text-slate-600">Pennsylvania usually requires at least 18 weeks with enough pay to count (“credit weeks”).</p>
+                <p id="field-weeksWorkedInBaseYear-hint" className="mt-0.5 text-sm text-slate-600">Pennsylvania usually requires at least 18 weeks with enough pay to count (“credit weeks”). It looks at 12 months that end 3 to 6 months before you apply.</p>
                 <select
                   id="field-weeksWorkedInBaseYear"
                   aria-describedby="field-weeksWorkedInBaseYear-hint"
@@ -944,7 +948,11 @@ export function IntakeWizard({
                 </label>
                 <p id="field-receivingSeverance-hint" className="mt-0.5 text-sm text-slate-600">
                   {severance
-                    ? `${filingState.name} only deducts severance above ${usd.format(severance.amount)}.`
+                    ? `${filingState.name} only deducts severance above ${usd.format(severance.amount)}.${
+                        severance.isOutdated
+                          ? ' That figure is from a different year, so check the current one with the state.'
+                          : ''
+                      }`
                     : 'States treat severance differently. Report it when you file.'}
                 </p>
                 <select

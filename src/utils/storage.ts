@@ -1,3 +1,4 @@
+import { Preferences } from '@capacitor/preferences'
 import {
   DEFAULT_INTAKE,
   isAnswered,
@@ -5,6 +6,7 @@ import {
   type PersistedState,
   type StateCode,
 } from '../types/claim'
+import { isPhoneApp } from './platform'
 
 const STORAGE_KEY = 'claimpath_state_v1'
 
@@ -168,6 +170,7 @@ export function createEmptyState(): PersistedState {
     preferredFilingStateOverride: null,
     lastSavedAt: null,
     hasCompletedIntake: false,
+    remindersOn: false,
   }
 }
 
@@ -184,6 +187,7 @@ export function restorePersistedState(raw: unknown): PersistedState {
     preferredFilingStateOverride: isStateCode(override) ? override : null,
     lastSavedAt: typeof raw.lastSavedAt === 'string' ? raw.lastSavedAt : null,
     hasCompletedIntake: wasCompleted && isAnswered(intake),
+    remindersOn: raw.remindersOn === true,
   }
 }
 
@@ -199,31 +203,42 @@ export function hasSavedAnswers(state: PersistedState): boolean {
   )
 }
 
-export function loadPersistedState(): PersistedState {
+/**
+ * Where the saved text lives. A phone may clear a web page's storage when it runs low on space, so
+ * the apps use the phone's own storage for app settings instead.
+ */
+const store = isPhoneApp
+  ? {
+      read: async () => (await Preferences.get({ key: STORAGE_KEY })).value,
+      write: (value: string) => Preferences.set({ key: STORAGE_KEY, value }),
+      remove: () => Preferences.remove({ key: STORAGE_KEY }),
+    }
+  : {
+      read: async () => window.localStorage.getItem(STORAGE_KEY),
+      write: async (value: string) => window.localStorage.setItem(STORAGE_KEY, value),
+      remove: async () => window.localStorage.removeItem(STORAGE_KEY),
+    }
+
+export async function loadPersistedState(): Promise<PersistedState> {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
+    const raw = await store.read()
     return raw ? restorePersistedState(JSON.parse(raw)) : createEmptyState()
   } catch {
     return createEmptyState()
   }
 }
 
-export function savePersistedState(state: PersistedState): PersistedState {
-  const stamped: PersistedState = {
-    ...state,
-    lastSavedAt: new Date().toISOString(),
-  }
+export async function savePersistedState(state: PersistedState): Promise<void> {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(stamped))
+    await store.write(JSON.stringify({ ...state, lastSavedAt: new Date().toISOString() }))
   } catch {
     // Ignore quota / privacy mode errors gracefully
   }
-  return stamped
 }
 
-export function clearPersistedState(): void {
+export async function clearPersistedState(): Promise<void> {
   try {
-    window.localStorage.removeItem(STORAGE_KEY)
+    await store.remove()
   } catch {
     // Ignore
   }

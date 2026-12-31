@@ -18,6 +18,7 @@ const SAVED: PersistedState = {
   preferredFilingStateOverride: 'NJ',
   lastSavedAt: '2026-12-29T10:00:00.000Z',
   hasCompletedIntake: true,
+  remindersOn: true,
 }
 
 /** What the app would read back after saving, with some intake fields changed. */
